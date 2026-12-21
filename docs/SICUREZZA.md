@@ -40,6 +40,14 @@ Obiettivo: nessuno tranne il proprietario del kit di recupero può leggere i bac
 - Ogni API richiede un'intestazione personalizzata (anti-CSRF) e un header `Host` esatto (anti DNS-rebinding).
 - Content-Security-Policy restrittiva, nessun contenuto esterno.
 
+## Aggiornamenti
+
+- L'app scarica solo dalle release del repository GitHub ufficiale, via HTTPS.
+- Ogni release contiene `SHA256SUMS` e la sua firma Ed25519 `SHA256SUMS.sig`. La chiave pubblica è incorporata nell'eseguibile; la chiave privata esiste solo come segreto di GitHub Actions e in una copia offline del proprietario.
+- Prima di installare, l'app verifica la firma, poi l'hash dello zip, poi che contenga i tre eseguibili attesi. Qualunque errore blocca l'aggiornamento: un account GitHub compromesso non basta a distribuire codice, serve anche la chiave di firma.
+- Durante l'aggiornamento l'unità cifrata viene chiusa in modo sicuro; i vecchi eseguibili restano come `.old` fino al riavvio riuscito, e in caso di errore vengono ripristinati.
+- L'installazione è sempre confermata dall'utente: l'app avvisa, non installa da sola.
+
 ## Email
 
 - Solo connessioni cifrate: TLS implicito (465) o STARTTLS obbligatorio (587). Un server senza STARTTLS viene rifiutato.

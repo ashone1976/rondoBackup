@@ -264,6 +264,17 @@ func (a *App) mountWith(sec *vault.Secret) {
 		a.Logger.Printf("unità cifrata: %v", err)
 	} else {
 		a.mount = m
+		go func() {
+			<-m.Done()
+			a.mu.Lock()
+			unexpected := a.mount == m && a.vaultBusy == ""
+			a.mu.Unlock()
+			if unexpected {
+				a.Logger.Printf("unità cifrata chiusa inaspettatamente: %s", m.Output())
+				_ = platform.Notify("Unità cifrata chiusa", "L'unità si è chiusa inaspettatamente: aprila di nuovo dal pannello.")
+				a.changed()
+			}
+		}()
 	}
 	a.mu.Unlock()
 	a.changed()

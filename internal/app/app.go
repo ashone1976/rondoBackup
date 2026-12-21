@@ -19,6 +19,7 @@ import (
 	"rondobackup/internal/platform"
 	"rondobackup/internal/schedule"
 	"rondobackup/internal/secret"
+	"rondobackup/internal/update"
 	"rondobackup/internal/vault"
 )
 
@@ -65,6 +66,14 @@ type App struct {
 	vaultBusy    string
 	vaultPending int
 	vaultErr     string
+
+	// Aggiornamenti (protetti da mu).
+	Version    string
+	Quit       func()
+	updRel     *update.Release
+	updChecked time.Time
+	updErr     string
+	updBusy    bool
 }
 
 // New crea l'applicazione usando la cartella dati indicata.
@@ -332,6 +341,13 @@ func (a *App) RunJob(jobID string) error {
 	return err
 }
 
+func first1(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
 func first(s []string, n int) []string {
 	if len(s) > n {
 		return s[:n]
@@ -370,6 +386,12 @@ func (a *App) doBackup(ctx context.Context, job config.Job) (*engine.Summary, er
 }
 
 func (a *App) notifyResult(cfg config.Config, job config.Job, status, msg string, sum *engine.Summary, dur time.Duration) {
+	switch status {
+	case "error":
+		_ = platform.Notify("Backup fallito: "+job.Name, first1(msg, 180))
+	case "warning":
+		_ = platform.Notify("Backup con avvisi: "+job.Name, first1(msg, 180))
+	}
 	s := cfg.SMTP
 	if !s.Enabled {
 		return
@@ -453,6 +475,9 @@ func (a *App) Maintenance(kind string) error {
 	}
 	a.saveStateLocked()
 	a.mu.Unlock()
+	if err != nil {
+		_ = platform.Notify(kindLabel(kind)+" del repository fallita", first1(err.Error(), 180))
+	}
 	if err != nil && cfg.SMTP.Enabled {
 		a.SendMail(fmt.Sprintf("[RondoBackup] %s del repository FALLITA su %s", kindLabel(kind), a.Hostname),
 			fmt.Sprintf("Operazione: %s\nPC: %s\nErrore:\n%s\n", kindLabel(kind), a.Hostname, err))

@@ -97,6 +97,23 @@ async function refresh() {
   renderStorage(false);
   renderSys();
   renderVault();
+  renderUpdate();
+}
+
+function renderUpdate() {
+  const u = S.update;
+  $('#upd-info').replaceChildren(
+    el('span', {}, 'Versione installata'), el('span', { class: 'mono' }, u.current),
+    el('span', {}, 'Ultimo controllo'), el('span', {}, fmtDate(u.checked)),
+    el('span', {}, 'Disponibile'), el('span', { class: 'mono' }, u.available || 'nessun aggiornamento'));
+  $('#upd-notes').textContent = u.available ? (u.notes || '').slice(0, 1500) : '';
+  $('#upd-install').classList.toggle('hidden', !u.available);
+  $('#upd-install').disabled = u.busy;
+  $('#upd-install').textContent = u.busy ? 'Aggiornamento in corso…' : `Installa ${u.available}`;
+  $('#upd-error').textContent = u.error || '';
+  const b = $('#update-banner');
+  b.classList.toggle('hidden', !u.available);
+  b.textContent = u.available ? `È disponibile RondoBackup ${u.available}: installalo da Impostazioni.` : '';
 }
 
 function renderOverall() {
@@ -503,6 +520,15 @@ function renderSys() {
 }
 $('#relaunch-admin').addEventListener('click', async () => {
   try { await api('POST', '/api/relaunch-admin'); toast('Conferma la richiesta di Windows: RondoBackup si riavvia e riapre il pannello'); } catch (e) { toast(e.message, true); }
+});
+$('#upd-check').addEventListener('click', busy($('#upd-check'), async () => {
+  const u = await api('POST', '/api/update/check');
+  toast(u.available ? `Disponibile ${u.available}` : 'Hai già l\'ultima versione');
+  await refresh();
+}));
+$('#upd-install').addEventListener('click', async () => {
+  if (!window.confirm('Installare l\'aggiornamento? RondoBackup chiude l\'unità cifrata, si aggiorna e si riavvia.')) return;
+  try { await api('POST', '/api/update/install'); toast('Download e verifica in corso: l\'app si riavvierà da sola'); } catch (e) { toast(e.message, true); }
 });
 $('#open-data').addEventListener('click', () => api('POST', '/api/open-folder', { which: 'data' }).catch((e) => toast(e.message, true)));
 

@@ -15,6 +15,10 @@ I file vengono cifrati sul PC prima di partire: lo Storage Box (e chiunque vi ac
 - **Email** in caso di errore (e opzionalmente di avviso o successo), solo su connessione TLS.
 - **Unità cifrata** (es. `R:`): una cartella dello Storage Box montata come disco, sbloccata con un codice all'avvio. Contenuti e nomi cifrati sul PC con rclone crypt; all'uscita le modifiche vengono caricate, l'unità smontata e la cache locale cancellata. Codice sbagliato: l'unità non si monta, con blocco progressivo dopo 3 tentativi.
 - **Icona nella tray** con stato a colori: verde ok, blu in corso, rosso errore, arancio configurazione da completare.
+- **Notifiche di Windows** su errori e avvisi, anche se l'email non è configurata.
+- **Spegnimento sicuro**: allo spegnimento o riavvio del PC l'app interrompe il backup in corso, carica le modifiche dell'unità cifrata e la smonta prima di chiudersi.
+- **Aggiornamenti automatici** dalle release GitHub: l'app controlla ogni 12 ore e installa solo pacchetti con firma Ed25519 valida.
+- **Disinstallazione** da *Impostazioni > App installate* (i dati e la configurazione si possono conservare).
 
 ## Installazione (Windows 10/11)
 
@@ -26,6 +30,8 @@ I file vengono cifrati sul PC prima di partire: lo Storage Box (e chiunque vi ac
    3. installa la chiave SSH del PC inserendo una volta la password dello Storage Box (non viene salvata);
    4. crea il repository e **conserva il kit di recupero**.
 4. Crea un lavoro in **Lavori di backup** e premi *Esegui ora* per il primo backup.
+
+Per aggiornare una versione già installata basta rieseguire `installa.ps1` della nuova versione (chiude l'app in modo sicuro e conserva la configurazione). Dalla 0.3 in poi gli aggiornamenti arrivano anche dal pannello, in **Impostazioni > Versione e aggiornamenti**.
 
 Per l'unità cifrata installa una volta [WinFsp](https://winfsp.dev/rel/) (richiede amministratore), poi usa la pagina **Unità cifrata** del pannello.
 
@@ -62,6 +68,7 @@ go run ./cmd/rondobackup --headless --data /tmp/rb   # avvio senza tray (Linux/m
 ```
 
 La build GitHub Actions compila a ogni push e pubblica lo zip come release quando si crea un tag `v*`.
+Per le release serve il segreto `RONDO_SIGNING_KEY` (seme Ed25519 in base64) nelle impostazioni del repository: il workflow firma `SHA256SUMS` con `cmd/signsums` e l'app verifica la firma con la chiave pubblica incorporata in `internal/update/update.go`. Senza segreto la release non viene pubblicata.
 
 ### Altri sistemi operativi
 

@@ -32,13 +32,24 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sudo apt-get install -y zip
+      - run: VERSION="${GITHUB_REF_NAME}" scripts/build-windows.sh
+        if: startsWith(github.ref, 'refs/tags/v')
       - run: scripts/build-windows.sh
+        if: "!startsWith(github.ref, 'refs/tags/v')"
       - uses: actions/upload-artifact@v4
         with:
           name: RondoBackup-windows
           path: dist/*.zip
+      - name: Firma della release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RONDO_SIGNING_KEY: ${{ secrets.RONDO_SIGNING_KEY }}
+        run: |
+          if [ -z "$RONDO_SIGNING_KEY" ]; then echo "::error::manca il secret RONDO_SIGNING_KEY"; exit 1; fi
+          cd dist && sha256sum *.zip > SHA256SUMS && cd ..
+          go run ./cmd/signsums dist/SHA256SUMS
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/*.zip --title "RondoBackup ${GITHUB_REF_NAME}" --generate-notes
+        run: gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sig --title "RondoBackup ${GITHUB_REF_NAME}" --generate-notes

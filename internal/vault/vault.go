@@ -330,6 +330,9 @@ func (m *Mount) Output() string {
 	return m.logBuf.String()
 }
 
+// Done si chiude quando rclone termina.
+func (m *Mount) Done() <-chan struct{} { return m.done }
+
 // Alive indica se rclone è ancora in esecuzione.
 func (m *Mount) Alive() bool {
 	select {

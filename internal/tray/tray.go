@@ -124,3 +124,9 @@ func onReady(a *app.App, openPanel, openVault func()) {
 
 // Quit chiude la tray e l'applicazione.
 func Quit() { systray.Quit() }
+
+// IconPNG restituisce l'icona dell'app in PNG (per le notifiche).
+func IconPNG() []byte {
+	b, _ := icons.ReadFile("icons/run.png")
+	return b
+}

@@ -22,7 +22,7 @@ type Storage struct {
 	Host string `json:"host"` // es. u123456.your-storagebox.de
 	Port int    `json:"port"` // 23 per lo Storage Box (SSH/SFTP)
 	User string `json:"user"` // es. u123456 oppure u123456-sub1
-	// Path è la cartella del repository sul server, es. /home/rondobackup/pc-game.
+	// Path è la cartella del repository sul server, es. /home/backup/pc-ufficio.
 	// Per lo Storage Box i percorsi relativi partono dalla home del (sub)account.
 	Path string `json:"path"`
 

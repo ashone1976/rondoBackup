@@ -22,11 +22,18 @@ echo ">> rclone ${RCLONE_VERSION} (con supporto mount via WinFsp)"
 ( cd "$GOBIN_TMP" && GOFLAGS=-mod=mod GOOS=windows go install -trimpath -tags cmount -ldflags "-s -w" "github.com/rclone/rclone@${RCLONE_VERSION}" )
 cp "$(go env GOPATH)/bin/windows_amd64/rclone.exe" "$OUT/rclone.exe"
 
+echo ">> risorse Windows (icona, manifest, versione)"
+NUMVER="$(echo "$VERSION" | sed -E 's/^v//; s/[^0-9.].*$//')"
+[ -n "$NUMVER" ] || NUMVER="0.0.0"
+( cd cmd/rondobackup && GOOS= GOARCH= go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 \
+    --product-version "${NUMVER}.0" --file-version "${NUMVER}.0" )
+
 echo ">> RondoBackup ${VERSION}"
 go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VERSION}" -o "$OUT/RondoBackup.exe" ./cmd/rondobackup
 
 # PowerShell 5.1 richiede il BOM per leggere correttamente UTF-8; Blocco note preferisce CRLF.
 { printf '\xEF\xBB\xBF'; sed 's/$/\r/' scripts/installa.ps1; } > "$OUT/installa.ps1"
+{ printf '\xEF\xBB\xBF'; sed 's/$/\r/' scripts/disinstalla.ps1; } > "$OUT/disinstalla.ps1"
 sed 's/$/\r/' docs/LEGGIMI-INSTALLAZIONE.txt > "$OUT/LEGGIMI.txt"
 ( cd "$OUT" && sha256sum RondoBackup.exe restic.exe rclone.exe > SHA256SUMS.txt )
 ( cd dist && rm -f "$(basename "$OUT").zip" && zip -qr "$(basename "$OUT").zip" "$(basename "$OUT")" )

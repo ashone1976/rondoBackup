@@ -39,3 +39,21 @@ func SetAdminTask(enable bool) error { return nil }
 
 // RelaunchElevated non è disponibile fuori da Windows.
 func RelaunchElevated() error { return nil }
+
+// RegisterNotifications non fa nulla fuori da Windows.
+func RegisterNotifications(iconPath string) error { return nil }
+
+// Notify non fa nulla fuori da Windows.
+func Notify(title, body string) error { return nil }
+
+// OnShutdown non è necessario fuori da Windows (si usano i segnali).
+func OnShutdown(reason string, fn func()) {}
+
+// ListenQuit non è implementato fuori da Windows (si usano i segnali).
+func ListenQuit(fn func()) {}
+
+// SignalQuit non è implementato fuori da Windows.
+func SignalQuit() bool { return false }
+
+// SetInstalledVersion non fa nulla fuori da Windows.
+func SetInstalledVersion(v string) {}

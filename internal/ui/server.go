@@ -115,6 +115,8 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/vault/open", s.vaultOpen)
 	api.HandleFunc("POST /api/vault/forget", s.vaultForget)
 	api.HandleFunc("POST /api/vault/settings", s.vaultSettings)
+	api.HandleFunc("POST /api/update/check", s.updateCheck)
+	api.HandleFunc("POST /api/update/install", s.updateInstall)
 	mux.Handle("/api/", s.guard(api))
 	return s.secureHeaders(mux)
 }
@@ -261,6 +263,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"log_path":          a.LogPath(),
 		"data_dir":          a.DataDir,
 		"vault":             a.VaultStatus(),
+		"update":            a.UpdateStatus(),
 		"vault_config":      map[string]string{"path": cfg.Vault.Path, "drive": cfg.Vault.Drive, "cache_max_size": cfg.Vault.CacheMaxSize},
 	})
 }
@@ -880,5 +883,26 @@ func (s *Server) vaultSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	ok(w)
+}
+
+func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
+	if err := s.App.CheckUpdate(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, s.App.UpdateStatus())
+}
+
+func (s *Server) updateInstall(w http.ResponseWriter, r *http.Request) {
+	if s.App.Busy() {
+		writeErr(w, app.ErrBusy)
+		return
+	}
+	go func() {
+		if err := s.App.InstallUpdate(); err != nil {
+			s.App.Logger.Printf("installazione aggiornamento: %v", err)
+		}
+	}()
 	ok(w)
 }

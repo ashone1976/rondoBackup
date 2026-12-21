@@ -27,6 +27,7 @@
 <!-- PANORAMICA -->
 <section id="tab-home" class="tab active">
   <div id="setup-banner" class="banner warn hidden"></div>
+  <div id="update-banner" class="banner run hidden"></div>
   <div id="home-vault" class="card hidden">
     <div class="row space"><h3>Unità cifrata bloccata</h3><button id="home-vault-go" class="small">Sblocca…</button></div>
   </div>
@@ -314,6 +315,17 @@
     <button type="submit">Salva</button>
     <p class="error" id="settings-error"></p>
   </form>
+  <div class="card">
+    <h3>Versione e aggiornamenti</h3>
+    <div id="upd-info" class="kv"></div>
+    <p id="upd-notes" class="muted small prewrap"></p>
+    <div class="row gap top-space">
+      <button id="upd-check" class="secondary">Controlla aggiornamenti</button>
+      <button id="upd-install" class="hidden">Installa aggiornamento</button>
+    </div>
+    <p class="muted small">Gli aggiornamenti arrivano dalle release su GitHub e vengono installati solo se la firma digitale è valida. Prima di installare, l'unità cifrata viene chiusa dopo aver caricato le modifiche.</p>
+    <p class="error" id="upd-error"></p>
+  </div>
   <div class="card">
     <h3>Sistema</h3>
     <div id="sys-info" class="kv"></div>

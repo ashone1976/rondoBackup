@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -130,4 +131,72 @@ func RelaunchElevated() error {
 	}
 	return windows.ShellExecute(0, windows.StringToUTF16Ptr("runas"), windows.StringToUTF16Ptr(exe),
 		windows.StringToUTF16Ptr("--replace"), nil, windows.SW_SHOWNORMAL)
+}
+
+const aumid = "Rondo.RondoBackup"
+
+// RegisterNotifications registra l'identità dell'app per le notifiche di
+// Windows (necessario per un'app non pacchettizzata). iconPath è un PNG.
+func RegisterNotifications(iconPath string) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Classes\AppUserModelId\`+aumid, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if err := k.SetStringValue("DisplayName", AppName); err != nil {
+		return err
+	}
+	return k.SetStringValue("IconUri", iconPath)
+}
+
+// Notify mostra una notifica di Windows. Titolo e testo passano tramite
+// variabili d'ambiente e vengono codificati per l'XML dallo script.
+func Notify(title, body string) error {
+	script := `$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$t = [Security.SecurityElement]::Escape($env:RB_TITLE)
+$b = [Security.SecurityElement]::Escape($env:RB_BODY)
+$x = New-Object Windows.Data.Xml.Dom.XmlDocument
+$x.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:RB_AUMID).Show([Windows.UI.Notifications.ToastNotification]::new($x))`
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.Env = append(os.Environ(), "RB_TITLE="+title, "RB_BODY="+body, "RB_AUMID="+aumid)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Start()
+}
+
+const quitEventName = `Local\RondoBackup-quit`
+
+// ListenQuit chiama fn quando un'altra istanza esegue "RondoBackup.exe --quit".
+func ListenQuit(fn func()) {
+	h, err := windows.CreateEvent(nil, 0, 0, windows.StringToUTF16Ptr(quitEventName))
+	if err != nil {
+		return
+	}
+	go func() {
+		if ev, _ := windows.WaitForSingleObject(h, windows.INFINITE); ev == windows.WAIT_OBJECT_0 {
+			fn()
+		}
+	}()
+}
+
+// SignalQuit chiede alla copia in esecuzione di chiudersi in modo pulito.
+func SignalQuit() bool {
+	h, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, windows.StringToUTF16Ptr(quitEventName))
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	return windows.SetEvent(h) == nil
+}
+
+// SetInstalledVersion aggiorna la versione mostrata in "App installate".
+func SetInstalledVersion(v string) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\RondoBackup`, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	_ = k.SetStringValue("DisplayVersion", strings.TrimPrefix(v, "v"))
 }
