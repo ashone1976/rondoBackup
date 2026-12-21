@@ -391,8 +391,8 @@ $('#rs-load').addEventListener('click', busy($('#rs-load'), async () => {
   for (const s of snaps) {
     const job = (S.jobs || []).find((j) => (s.tags || []).includes('job:' + j.id));
     box.append(el('div', { class: 'item', onclick: () => openSnap(s) },
-      el('b', {}, fmtDate(s.time)), ' · ', job ? job.name : '?', ' · ', el('span', { class: 'mono muted' }, s.short_id),
-      s.summary ? el('span', { class: 'muted' }, ` · ${s.summary.total_files} file, ${bytes(s.summary.total_bytes)}`) : null));
+      el('b', {}, fmtDate(s.time)), ' · ', job ? job.name : (s.paths || []).join(', '), ' · ', el('span', { class: 'mono muted' }, s.short_id),
+      s.summary ? el('span', { class: 'muted' }, ` · ${s.summary.total_files_processed} file, ${bytes(s.summary.total_bytes_processed)}`) : null));
   }
 }));
 
