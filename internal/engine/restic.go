@@ -269,8 +269,11 @@ func (r *Restic) Backup(ctx context.Context, opt BackupOptions, progress func(Pr
 	if err != nil {
 		return nil, err
 	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
 	r.logf("restic backup lavoro %q (%s)", j.Name, strings.Join(j.Paths, ", "))
 	if err := cmd.Start(); err != nil {
 		return nil, err
@@ -278,6 +281,35 @@ func (r *Restic) Backup(ctx context.Context, opt BackupOptions, progress func(Pr
 
 	sum := &Summary{}
 	var mu sync.Mutex
+	addWarning := func(m backupMsg) {
+		w := fmt.Sprintf("%s: %s", m.Item, m.Error.Message)
+		mu.Lock()
+		if len(sum.Warnings) < 50 {
+			sum.Warnings = append(sum.Warnings, w)
+		}
+		mu.Unlock()
+		r.logf("avviso: %s", w)
+	}
+	// Con --json restic scrive gli errori sui singoli file su stderr, come JSON.
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		sc := bufio.NewScanner(stderrPipe)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			var m backupMsg
+			if json.Unmarshal(sc.Bytes(), &m) == nil && m.MessageType == "error" {
+				addWarning(m)
+				continue
+			}
+			mu.Lock()
+			if stderr.Len() < 64*1024 {
+				stderr.Write(sc.Bytes())
+				stderr.WriteByte('\n')
+			}
+			mu.Unlock()
+		}
+	}()
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	for sc.Scan() {
@@ -297,21 +329,20 @@ func (r *Restic) Backup(ctx context.Context, opt BackupOptions, progress func(Pr
 				progress(p)
 			}
 		case "error":
-			mu.Lock()
-			w := fmt.Sprintf("%s: %s", m.Item, m.Error.Message)
-			if len(sum.Warnings) < 50 {
-				sum.Warnings = append(sum.Warnings, w)
-			}
-			mu.Unlock()
-			r.logf("avviso: %s", w)
+			addWarning(m)
 		case "summary":
 			_ = json.Unmarshal(line, sum)
 		}
 	}
+	<-stderrDone
 	err = cmd.Wait()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == exitPartial {
+			if len(sum.Warnings) == 0 && stderr.Len() > 0 {
+				sum.Warnings = append(sum.Warnings, strings.TrimSpace(stderr.String()))
+				r.logf("avvisi restic: %s", stderr.String())
+			}
 			sum.Partial = true
 			r.logf("backup completato con avvisi: snapshot %s", sum.SnapshotID)
 			return sum, nil
