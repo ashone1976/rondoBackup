@@ -9,7 +9,7 @@ trap {
     exit 1
 }
 $src = Split-Path -Parent $MyInvocation.MyCommand.Path
-foreach ($f in 'RondoBackup.exe', 'restic.exe') {
+foreach ($f in 'RondoBackup.exe', 'restic.exe', 'rclone.exe') {
     if (-not (Test-Path (Join-Path $src $f))) {
         throw "$f non trovato accanto a installa.ps1. Usa lo zip della release (RondoBackup-...-windows-amd64.zip), non il codice sorgente scaricato da GitHub."
     }
@@ -18,11 +18,18 @@ $dst = Join-Path $env:LOCALAPPDATA 'Programs\RondoBackup'
 
 Get-Process RondoBackup -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
-Copy-Item (Join-Path $src 'RondoBackup.exe'), (Join-Path $src 'restic.exe') -Destination $dst -Force
-Unblock-File (Join-Path $dst 'RondoBackup.exe'), (Join-Path $dst 'restic.exe')
+$exes = 'RondoBackup.exe', 'restic.exe', 'rclone.exe'
+foreach ($f in $exes) {
+    Copy-Item (Join-Path $src $f) -Destination $dst -Force
+    Unblock-File (Join-Path $dst $f)
+}
 
 if (-not (Test-Path "$env:SystemRoot\System32\OpenSSH\ssh.exe")) {
     Write-Warning "Client OpenSSH non trovato. Installalo da Impostazioni > Sistema > Funzionalità facoltative > Client OpenSSH."
+}
+
+if (-not (Test-Path "${env:ProgramFiles(x86)}\WinFsp\bin\winfsp-x64.dll")) {
+    Write-Warning "WinFsp non installato: serve solo per l'unità cifrata. Scaricalo da https://winfsp.dev/rel/"
 }
 
 $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'RondoBackup.lnk'

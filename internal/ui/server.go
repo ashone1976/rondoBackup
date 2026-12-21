@@ -70,6 +70,9 @@ func (s *Server) URL() string {
 	return "http://" + s.addr + "/login?t=" + s.token
 }
 
+// VaultURL apre il pannello direttamente sulla pagina dell'unità cifrata.
+func (s *Server) VaultURL() string { return s.URL() + "&next=vault" }
+
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(webFS, "web")
@@ -104,6 +107,13 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/log", s.logTail)
 	api.HandleFunc("POST /api/open-folder", s.openFolder)
 	api.HandleFunc("POST /api/relaunch-admin", s.relaunchAdmin)
+	api.HandleFunc("POST /api/vault/create", s.vaultCreate)
+	api.HandleFunc("POST /api/vault/unlock", s.vaultUnlock)
+	api.HandleFunc("POST /api/vault/lock", s.vaultLock)
+	api.HandleFunc("POST /api/vault/change-code", s.vaultChangeCode)
+	api.HandleFunc("POST /api/vault/kit", s.vaultKit)
+	api.HandleFunc("POST /api/vault/open", s.vaultOpen)
+	api.HandleFunc("POST /api/vault/forget", s.vaultForget)
 	mux.Handle("/api/", s.guard(api))
 	return s.secureHeaders(mux)
 }
@@ -133,7 +143,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	target := "/"
+	if r.URL.Query().Get("next") == "vault" {
+		target = "/#vault"
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func (s *Server) page(files http.Handler) http.Handler {
@@ -245,6 +259,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"overall_msg":       msg,
 		"log_path":          a.LogPath(),
 		"data_dir":          a.DataDir,
+		"vault":             a.VaultStatus(),
+		"vault_config":      map[string]string{"path": cfg.Vault.Path, "drive": cfg.Vault.Drive, "cache_max_size": cfg.Vault.CacheMaxSize},
 	})
 }
 
@@ -746,4 +762,105 @@ func (s *Server) relaunchAdmin(w http.ResponseWriter, r *http.Request) {
 			s.Quit()
 		}()
 	}
+}
+
+// ---- unità cifrata ----
+
+func (s *Server) vaultCreate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Path         string `json:"path"`
+		Drive        string `json:"drive"`
+		CacheMaxSize string `json:"cache_max_size"`
+		Code         string `json:"code"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	kit, err := s.App.VaultCreate(in.Path, in.Drive, in.CacheMaxSize, in.Code)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"kit": kit})
+}
+
+func (s *Server) vaultUnlock(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.App.VaultUnlock(in.Code); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) vaultLock(w http.ResponseWriter, r *http.Request) {
+	go s.App.VaultLock()
+	ok(w)
+}
+
+func (s *Server) vaultChangeCode(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Old string `json:"old"`
+		New string `json:"new"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.App.VaultChangeCode(in.Old, in.New); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) vaultKit(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	kit, err := s.App.VaultKit(in.Code)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"kit": kit})
+}
+
+func (s *Server) vaultOpen(w http.ResponseWriter, r *http.Request) {
+	st := s.App.VaultStatus()
+	if !st.Mounted {
+		writeErr(w, errors.New("unità non sbloccata"))
+		return
+	}
+	if err := platform.OpenFolder(platform.VaultMountPoint(st.Drive) + string(os.PathSeparator)); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) vaultForget(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.App.VaultForget(in.Code); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
 }

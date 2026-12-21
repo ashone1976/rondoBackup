@@ -9,6 +9,17 @@ Obiettivo: nessuno tranne il proprietario del kit di recupero può leggere i bac
 - Sullo Storage Box finiscono solo file con nomi casuali (hash) e contenuto cifrato: nomi dei file, cartelle, dimensioni dei singoli file e date sono anch'essi cifrati.
 - La password del repository è generata dall'app: **256 bit casuali** (43 caratteri), molto oltre ciò che è attaccabile a forza bruta.
 
+## Unità cifrata (rclone crypt)
+
+- Contenuti cifrati con **XSalsa20-Poly1305** (autenticato) a blocchi da 64 KiB; nomi di file e cartelle cifrati con **EME/AES-256**. Sul server non compare nulla in chiaro, nemmeno la struttura delle cartelle.
+- La chiave della cartella è **casuale a 2×256 bit**, non derivata dal codice: chi copia i file dal server non ha un codice da indovinare.
+- Sul PC la chiave è salvata cifrata con **AES-256-GCM** usando una chiave derivata dal codice con **Argon2id** (128 MiB, 4 passaggi), e poi ancora con **DPAPI**. Il codice non viene mai salvato.
+- Codice errato: l'autenticazione GCM fallisce e l'unità non si monta. Dopo 3 errori lo sblocco viene disabilitato per 30 s, poi 1, 2, 4... fino a 16 minuti; il contatore sopravvive al riavvio dell'app.
+- La chiave passa a rclone solo tramite variabili d'ambiente del processo figlio (nessun file di configurazione su disco).
+- Il **kit di recupero dell'unità** (mostrato solo inserendo il codice) contiene le due chiavi e i comandi rclone per riaprire i file da qualsiasi PC, anche senza RondoBackup.
+- Limite: mentre l'unità è sbloccata, i file aperti di recente stanno in chiaro nella cache locale (`%LOCALAPPDATA%\RondoBackup\vault-cache`), che viene cancellata alla chiusura. Se il PC si spegne di colpo la cache resta fino al successivo sblocco e blocco. Per proteggere anche questo caso attivare BitLocker sul disco del PC.
+- Limite: se RondoBackup è avviato come amministratore, l'unità montata può non comparire nell'Esplora risorse dell'utente normale (comportamento di Windows).
+
 ## Password sul PC (DPAPI)
 
 - La password del repository e quella SMTP sono salvate nel file di configurazione **cifrate con DPAPI** di Windows, legate all'account utente: copiare `config.json` su un altro PC o leggerlo da un altro utente non permette di recuperarle.

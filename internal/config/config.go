@@ -107,6 +107,17 @@ type Maintenance struct {
 	CheckReadDataPercent int `json:"check_read_data_percent"`
 }
 
+// Vault configura l'unità di rete cifrata sullo Storage Box.
+type Vault struct {
+	Enabled      bool   `json:"enabled"`
+	Path         string `json:"path"`           // cartella remota, es. rondovault/pc
+	Drive        string `json:"drive"`          // lettera di unità, es. "R"
+	CacheMaxSize string `json:"cache_max_size"` // es. "10G"
+	// KeyEnc è la chiave della cartella cifrata con il codice (Argon2id +
+	// AES-GCM) e poi con DPAPI.
+	KeyEnc string `json:"key_enc,omitempty"`
+}
+
 // Config è la configurazione completa.
 type Config struct {
 	Version     int         `json:"version"`
@@ -117,7 +128,8 @@ type Config struct {
 	Autostart   bool        `json:"autostart"`
 	// AutostartAdmin avvia RondoBackup come amministratore tramite un'attività
 	// pianificata (necessario per VSS) invece che dalla chiave Run.
-	AutostartAdmin bool `json:"autostart_admin"`
+	AutostartAdmin bool  `json:"autostart_admin"`
+	Vault          Vault `json:"vault"`
 }
 
 // Default restituisce una configurazione iniziale sensata.
@@ -132,6 +144,7 @@ func Default() *Config {
 			CheckReadDataPercent: 5,
 		},
 		Autostart: true,
+		Vault:     Vault{Drive: "R", CacheMaxSize: "10G"},
 	}
 }
 
@@ -308,4 +321,7 @@ type State struct {
 	LastPrune       time.Time            `json:"last_prune"`
 	LastCheck       time.Time            `json:"last_check"`
 	LastCheckStatus string               `json:"last_check_status"`
+	// Tentativi di sblocco errati consecutivi e blocco temporaneo.
+	VaultFails       int       `json:"vault_fails"`
+	VaultLockedUntil time.Time `json:"vault_locked_until"`
 }

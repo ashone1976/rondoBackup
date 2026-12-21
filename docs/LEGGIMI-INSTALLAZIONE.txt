@@ -9,6 +9,7 @@ RONDOBACKUP - INSTALLAZIONE
 5. STAMPA IL KIT DI RECUPERO quando richiesto e conservalo lontano dal PC.
 
 Requisiti: Windows 10/11 64 bit con "Client OpenSSH" (già presente di serie).
+Per l'unità cifrata (R:) serve anche WinFsp: https://winfsp.dev/rel/ (installazione una tantum).
 
 Verifica integrità dei file: confronta gli hash con SHA256SUMS.txt
-   Get-FileHash .\RondoBackup.exe, .\restic.exe
+   Get-FileHash .\RondoBackup.exe, .\restic.exe, .\rclone.exe

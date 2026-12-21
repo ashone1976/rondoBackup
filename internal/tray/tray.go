@@ -27,11 +27,11 @@ func icon(name string) []byte {
 
 // Run avvia la tray (bloccante, va chiamata dal goroutine principale).
 // openPanel apre il pannello nel browser; onExit viene chiamata all'uscita.
-func Run(a *app.App, openPanel func(), onExit func()) {
-	systray.Run(func() { onReady(a, openPanel) }, onExit)
+func Run(a *app.App, openPanel, openVault func(), onExit func()) {
+	systray.Run(func() { onReady(a, openPanel, openVault) }, onExit)
 }
 
-func onReady(a *app.App, openPanel func()) {
+func onReady(a *app.App, openPanel, openVault func()) {
 	systray.SetIcon(icon("setup"))
 	systray.SetTitle("")
 	systray.SetTooltip(platform.AppName)
@@ -44,6 +44,11 @@ func onReady(a *app.App, openPanel func()) {
 	mRunAll := systray.AddMenuItem("Esegui tutti i backup ora", "")
 	mCancel := systray.AddMenuItem("Interrompi operazione in corso", "")
 	mCancel.Disable()
+	systray.AddSeparator()
+	mUnlock := systray.AddMenuItem("Sblocca unità cifrata…", "Inserisci il codice per montare l'unità")
+	mLock := systray.AddMenuItem("Blocca unità cifrata", "Carica le modifiche e smonta l'unità")
+	mUnlock.Hide()
+	mLock.Hide()
 	systray.AddSeparator()
 	mLog := systray.AddMenuItem("Apri cartella registro", "")
 	mQuit := systray.AddMenuItem("Esci", "Chiudi RondoBackup (i backup pianificati non verranno eseguiti)")
@@ -65,6 +70,18 @@ func onReady(a *app.App, openPanel func()) {
 		}
 		systray.SetTooltip(platform.AppName + " – " + msg)
 		mStatus.SetTitle(msg)
+		vs := a.VaultStatus()
+		switch {
+		case !vs.Configured:
+			mUnlock.Hide()
+			mLock.Hide()
+		case vs.Mounted || vs.Busy != "":
+			mUnlock.Hide()
+			mLock.Show()
+		default:
+			mUnlock.Show()
+			mLock.Hide()
+		}
 	}
 	a.OnChange = update
 	update(a.OverallStatus())
@@ -86,12 +103,20 @@ func onReady(a *app.App, openPanel func()) {
 				}()
 			case <-mCancel.ClickedCh:
 				a.Cancel()
+			case <-mUnlock.ClickedCh:
+				openVault()
+			case <-mLock.ClickedCh:
+				go a.VaultLock()
 			case <-mLog.ClickedCh:
 				_ = platform.OpenFolder(filepath.Dir(a.LogPath()))
 			case <-mQuit.ClickedCh:
 				a.Cancel()
-				systray.Quit()
-				return
+				mQuit.Disable()
+				go func() {
+					// Prima di uscire carica le modifiche e smonta l'unità cifrata.
+					_ = a.VaultLock()
+					systray.Quit()
+				}()
 			}
 		}
 	}()

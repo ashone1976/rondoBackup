@@ -55,6 +55,11 @@ func main() {
 			a.Logger.Printf("apertura browser: %v", err)
 		}
 	}
+	openVault := func() {
+		if err := platform.OpenURL(srv.VaultURL()); err != nil {
+			a.Logger.Printf("apertura browser: %v", err)
+		}
+	}
 
 	srv.Quit = func() { os.Exit(0) }
 	stop := make(chan struct{})
@@ -66,10 +71,17 @@ func main() {
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 		<-sig
 		a.Cancel()
+		_ = a.VaultLock()
 		close(stop)
 		return
 	}
-	if !*background {
+	// All'avvio si chiede il codice dell'unità cifrata, se configurata.
+	if a.VaultStatus().Configured {
+		go func() {
+			time.Sleep(700 * time.Millisecond)
+			openVault()
+		}()
+	} else if !*background {
 		go func() {
 			time.Sleep(700 * time.Millisecond)
 			open()
@@ -77,9 +89,10 @@ func main() {
 	}
 	srv.Quit = func() {
 		a.Cancel()
+		_ = a.VaultLock()
 		tray.Quit()
 	}
-	tray.Run(a, open, func() {
+	tray.Run(a, open, openVault, func() {
 		close(stop)
 		a.Logger.Printf("RondoBackup chiuso")
 	})

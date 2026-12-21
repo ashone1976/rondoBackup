@@ -13,6 +13,7 @@ I file vengono cifrati sul PC prima di partire: lo Storage Box (e chiunque vi ac
 - **Ripristino** dal pannello: scegli la versione, sfoglia, seleziona file o cartelle, ripristina in una cartella a scelta con verifica.
 - **Verifica periodica dell'integrità** (rilettura di una percentuale dei dati) e pulizia dello spazio.
 - **Email** in caso di errore (e opzionalmente di avviso o successo), solo su connessione TLS.
+- **Unità cifrata** (es. `R:`): una cartella dello Storage Box montata come disco, sbloccata con un codice all'avvio. Contenuti e nomi cifrati sul PC con rclone crypt; all'uscita le modifiche vengono caricate, l'unità smontata e la cache locale cancellata. Codice sbagliato: l'unità non si monta, con blocco progressivo dopo 3 tentativi.
 - **Icona nella tray** con stato a colori: verde ok, blu in corso, rosso errore, arancio configurazione da completare.
 
 ## Installazione (Windows 10/11)
@@ -26,6 +27,8 @@ I file vengono cifrati sul PC prima di partire: lo Storage Box (e chiunque vi ac
    4. crea il repository e **conserva il kit di recupero**.
 4. Crea un lavoro in **Lavori di backup** e premi *Esegui ora* per il primo backup.
 
+Per l'unità cifrata installa una volta [WinFsp](https://winfsp.dev/rel/) (richiede amministratore), poi usa la pagina **Unità cifrata** del pannello.
+
 Sullo Storage Box deve essere attivo il **supporto SSH** (pannello Hetzner > Storage Box > Impostazioni).
 
 ## Architettura
@@ -37,6 +40,7 @@ RondoBackup.exe (Go)
 ├── scheduler                      controlla ogni 30 s i lavori da eseguire
 ├── engine → restic.exe            cifratura, deduplica, compressione, snapshot
 │     └── ssh.exe (OpenSSH Windows) trasporto SFTP verso lo Storage Box, porta 23
+├── vault → rclone.exe + WinFsp    unità cifrata R: (rclone crypt su SFTP)
 ├── secret (DPAPI)                 password del repository e SMTP cifrate per l'utente Windows
 └── notify (SMTP TLS/STARTTLS)     email di errore
 ```

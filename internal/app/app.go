@@ -19,6 +19,7 @@ import (
 	"rondobackup/internal/platform"
 	"rondobackup/internal/schedule"
 	"rondobackup/internal/secret"
+	"rondobackup/internal/vault"
 )
 
 // Status complessivo mostrato nella tray.
@@ -58,6 +59,12 @@ type App struct {
 	// OnChange viene chiamata quando cambia lo stato (per aggiornare la tray).
 	OnChange func(Status, string)
 	opMu     sync.Mutex // serializza le operazioni sul repository
+
+	// Unità cifrata (protetti da mu).
+	mount        *vault.Mount
+	vaultBusy    string
+	vaultPending int
+	vaultErr     string
 }
 
 // New crea l'applicazione usando la cartella dati indicata.
@@ -193,6 +200,9 @@ func (a *App) OverallStatus() (Status, string) {
 	}
 	if a.state.LastCheckStatus == "error" {
 		return StatusError, "Controllo integrità fallito"
+	}
+	if a.mount != nil {
+		return StatusIdle, "Backup aggiornati · unità cifrata sbloccata"
 	}
 	return StatusIdle, "Backup aggiornati"
 }

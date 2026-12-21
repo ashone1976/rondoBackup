@@ -16,6 +16,7 @@
   <button data-tab="home" class="active">Panoramica</button>
   <button data-tab="jobs">Lavori di backup</button>
   <button data-tab="restore">Ripristino</button>
+  <button data-tab="vault">Unità cifrata</button>
   <button data-tab="storage">Destinazione</button>
   <button data-tab="mail">Notifiche email</button>
   <button data-tab="settings">Impostazioni</button>
@@ -26,6 +27,9 @@
 <!-- PANORAMICA -->
 <section id="tab-home" class="tab active">
   <div id="setup-banner" class="banner warn hidden"></div>
+  <div id="home-vault" class="card hidden">
+    <div class="row space"><h3>Unità cifrata bloccata</h3><button id="home-vault-go" class="small">Sblocca…</button></div>
+  </div>
   <div id="run-card" class="card hidden">
     <div class="row space"><h3 id="run-title">Backup in corso</h3><button id="run-cancel" class="danger small">Interrompi</button></div>
     <div class="progress"><div id="run-bar"></div></div>
@@ -134,6 +138,72 @@
     </div>
     <p class="error" id="rs-error"></p>
   </div>
+</section>
+
+<!-- UNITÀ CIFRATA -->
+<section id="tab-vault" class="tab">
+  <h2>Unità cifrata</h2>
+  <p class="muted">Una cartella dello Storage Box che compare come disco in Esplora risorse. I file sono cifrati sul PC prima di partire (contenuto e nomi): sul server non esiste mai nulla in chiaro. Richiede <b>WinFsp</b> installato (una volta, da <span class="mono">winfsp.dev</span>).</p>
+
+  <div id="v-unlock" class="card hidden">
+    <h3>Sblocca</h3>
+    <form id="v-unlock-form" class="row gap wrap">
+      <input name="code" type="password" placeholder="Codice" autocomplete="off" class="grow">
+      <button type="submit">Sblocca unità</button>
+    </form>
+    <p class="error" id="v-unlock-error"></p>
+  </div>
+
+  <div id="v-status" class="card hidden">
+    <div class="row space"><h3 id="v-title"></h3><span id="v-badge" class="badge"></span></div>
+    <div id="v-info" class="kv small"></div>
+    <div class="row gap top-space">
+      <button id="v-open" class="secondary">Apri in Esplora risorse</button>
+      <button id="v-lock" class="danger">Blocca e smonta</button>
+    </div>
+    <p class="error" id="v-error"></p>
+  </div>
+
+  <div id="v-manage" class="card hidden">
+    <h3>Gestione</h3>
+    <details><summary>Cambia codice</summary>
+      <form id="v-change-form" class="row gap wrap top-space">
+        <input name="old" type="password" placeholder="Codice attuale" autocomplete="off">
+        <input name="new" type="password" placeholder="Nuovo codice (min. 8)" autocomplete="new-password">
+        <input name="new2" type="password" placeholder="Ripeti nuovo codice" autocomplete="new-password">
+        <button type="submit" class="secondary">Cambia</button>
+      </form>
+    </details>
+    <details class="top-space"><summary>Kit di recupero dell'unità</summary>
+      <form id="v-kit-form" class="row gap wrap top-space">
+        <input name="code" type="password" placeholder="Codice" autocomplete="off">
+        <button type="submit" class="secondary">Mostra kit</button>
+      </form>
+    </details>
+    <details class="top-space"><summary>Scollega da questo PC</summary>
+      <p class="muted small">Rimuove la chiave da questo PC. I file sul server restano e si possono ricollegare solo con il kit di recupero.</p>
+      <form id="v-forget-form" class="row gap wrap">
+        <input name="code" type="password" placeholder="Codice" autocomplete="off">
+        <button type="submit" class="danger">Scollega</button>
+      </form>
+    </details>
+  </div>
+
+  <form id="v-create" class="card hidden">
+    <h3>Crea l'unità cifrata</h3>
+    <div class="row gap wrap">
+      <label class="grow">Cartella sullo Storage Box <input name="path" class="mono" placeholder="rondovault/pc"></label>
+      <label>Lettera unità <input name="drive" value="R" size="2" maxlength="1" class="num"></label>
+      <label>Cache locale max <input name="cache_max_size" value="10G" class="num"></label>
+    </div>
+    <div class="row gap wrap">
+      <label class="grow">Codice di sblocco (almeno 8 caratteri) <input name="code" type="password" autocomplete="new-password"></label>
+      <label class="grow">Ripeti il codice <input name="code2" type="password" autocomplete="new-password"></label>
+    </div>
+    <p class="muted small">Il codice protegge la chiave salvata su questo PC (Argon2id + DPAPI). La chiave vera è casuale a 512 bit e sarà nel kit di recupero: se dimentichi il codice, solo il kit permette di riaprire i file.</p>
+    <button type="submit">Crea e sblocca</button>
+    <p class="error" id="v-create-error"></p>
+  </form>
 </section>
 
 <!-- DESTINAZIONE -->

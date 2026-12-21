@@ -96,6 +96,7 @@ async function refresh() {
   renderJobsList();
   renderStorage(false);
   renderSys();
+  renderVault();
 }
 
 function renderOverall() {
@@ -353,14 +354,16 @@ $('#st-connect').addEventListener('click', busy($('#st-connect'), async () => {
   await refresh();
 }));
 
-function showKit(text) {
+let kitIsVault = false;
+function showKit(text, isVault) {
+  kitIsVault = !!isVault || text.includes('UNITÀ CIFRATA');
   $('#kit-text').textContent = text;
   $('#kit-dialog').classList.remove('hidden');
 }
 async function downloadKit() {
-  const text = await api('GET', '/api/repo/kit');
+  const text = kitIsVault && !$('#kit-dialog').classList.contains('hidden') ? $('#kit-text').textContent : await api('GET', '/api/repo/kit');
   const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
-  const a = el('a', { href: url, download: 'RondoBackup-kit-di-recupero.txt' });
+  const a = el('a', { href: url, download: kitIsVault ? 'RondoBackup-kit-unita-cifrata.txt' : 'RondoBackup-kit-di-recupero.txt' });
   document.body.append(a);
   a.click();
   a.remove();
@@ -368,7 +371,7 @@ async function downloadKit() {
 }
 $('#kit-download').addEventListener('click', () => downloadKit().catch((e) => toast(e.message, true)));
 $('#kit-close').addEventListener('click', () => { $('#kit-dialog').classList.add('hidden'); $('#kit-text').textContent = ''; });
-$('#st-kit').addEventListener('click', (ev) => { ev.preventDefault(); downloadKit().catch((e) => toast(e.message, true)); });
+$('#st-kit').addEventListener('click', (ev) => { ev.preventDefault(); kitIsVault = false; downloadKit().catch((e) => toast(e.message, true)); });
 
 // ---------- ripristino ----------
 function fillRestoreJobs() {
@@ -515,9 +518,86 @@ async function loadLog() {
 $('#log-refresh').addEventListener('click', loadLog);
 $('#log-open').addEventListener('click', () => api('POST', '/api/open-folder', { which: 'logs' }).catch((e) => toast(e.message, true)));
 
+// ---------- unità cifrata ----------
+function renderVault() {
+  const v = S.vault;
+  const vc = S.vault_config;
+  const homeCard = $('#home-vault');
+  homeCard.classList.toggle('hidden', !(v.configured && !v.mounted && !v.busy));
+  $('#v-create').classList.toggle('hidden', v.configured);
+  $('#v-manage').classList.toggle('hidden', !v.configured);
+  $('#v-unlock').classList.toggle('hidden', !v.configured || v.mounted || !!v.busy);
+  $('#v-status').classList.toggle('hidden', !v.configured);
+  if (!v.configured) {
+    const f = $('#v-create');
+    if (!f.path.value) f.path.value = 'rondovault/' + (S.hostname || 'pc').toLowerCase();
+    return;
+  }
+  const state = v.busy === 'mounting' ? ['run', 'Montaggio…'] : v.busy === 'unmounting' ? ['run', `Caricamento e smontaggio… (${v.pending} file in attesa)`] : v.mounted ? ['ok', 'Sbloccata'] : ['warn', 'Bloccata'];
+  $('#v-title').textContent = `Unità ${vc.drive}:`;
+  $('#v-badge').textContent = state[1];
+  $('#v-badge').className = 'badge ' + state[0];
+  $('#v-info').replaceChildren(
+    el('span', {}, 'Cartella remota'), el('span', { class: 'mono' }, vc.path),
+    el('span', {}, 'Cache locale massima'), el('span', {}, vc.cache_max_size),
+    el('span', {}, 'Tentativi errati'), el('span', {}, String(v.fails) + (v.locked_until && !v.locked_until.startsWith('0001') && new Date(v.locked_until) > new Date() ? ` · bloccato fino alle ${new Date(v.locked_until).toLocaleTimeString('it-IT')}` : '')),
+    el('span', {}, 'rclone'), el('span', { class: 'mono' }, v.rclone || 'NON TROVATO'));
+  $('#v-open').disabled = !v.mounted;
+  $('#v-lock').disabled = !v.mounted || !!v.busy;
+  $('#v-error').textContent = v.error || '';
+}
+$('#home-vault-go').addEventListener('click', () => showTab('vault'));
+$('#v-create').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  if (f.code.value !== f.code2.value) { $('#v-create-error').textContent = 'I due codici non coincidono'; return; }
+  const btn = $('button[type=submit]', f);
+  btn.disabled = true;
+  try {
+    const r = await api('POST', '/api/vault/create', { path: f.path.value, drive: f.drive.value, cache_max_size: f.cache_max_size.value, code: f.code.value });
+    f.code.value = ''; f.code2.value = '';
+    $('#v-create-error').textContent = '';
+    showKit(r.kit);
+    await refresh();
+  } catch (e) { $('#v-create-error').textContent = e.message; } finally { btn.disabled = false; }
+});
+$('#v-unlock-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  const btn = $('button', f);
+  btn.disabled = true;
+  btn.textContent = 'Verifica…';
+  try {
+    await api('POST', '/api/vault/unlock', { code: f.code.value });
+    $('#v-unlock-error').textContent = '';
+    toast('Codice corretto: montaggio in corso');
+    await refresh();
+  } catch (e) { $('#v-unlock-error').textContent = e.message; } finally { f.code.value = ''; btn.disabled = false; btn.textContent = 'Sblocca unità'; }
+});
+$('#v-lock').addEventListener('click', async () => { await api('POST', '/api/vault/lock'); toast('Caricamento delle modifiche e smontaggio in corso'); refresh(); });
+$('#v-open').addEventListener('click', () => api('POST', '/api/vault/open').catch((e) => toast(e.message, true)));
+$('#v-change-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  if (f.new.value !== f.new2.value) { toast('I nuovi codici non coincidono', true); return; }
+  try { await api('POST', '/api/vault/change-code', { old: f.old.value, new: f.new.value }); toast('Codice cambiato'); f.reset(); } catch (e) { toast(e.message, true); }
+});
+$('#v-kit-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  try { const r = await api('POST', '/api/vault/kit', { code: f.code.value }); f.reset(); showKit(r.kit, true); } catch (e) { toast(e.message, true); }
+});
+$('#v-forget-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  if (!window.confirm('Scollegare l\'unità da questo PC? Servirà il kit di recupero per riaprirla.')) return;
+  try { await api('POST', '/api/vault/forget', { code: f.code.value }); f.reset(); toast('Unità scollegata'); refresh(); } catch (e) { toast(e.message, true); }
+});
+
 // ---------- avvio ----------
 (async () => {
   await refresh();
   if (S) { fillMail(); fillSettings(); if (S.ready_error) showTab('storage'); }
+  if (location.hash === '#vault') { showTab('vault'); const c = $('#v-unlock-form [name=code]'); if (c) c.focus(); }
   setInterval(refresh, 2000);
 })();

@@ -106,7 +106,7 @@ func clientConfig(user string, auth ssh.AuthMethod, knownHostsPath string) (*ssh
 	if err != nil {
 		return nil, fmt.Errorf("chiave del server non ancora confermata: %w", err)
 	}
-	algos, err := pinnedAlgorithms(knownHostsPath)
+	algos, err := PinnedAlgorithms(knownHostsPath)
 	if err != nil {
 		return nil, err
 	}
@@ -122,9 +122,9 @@ func clientConfig(user string, auth ssh.AuthMethod, knownHostsPath string) (*ssh
 	}, nil
 }
 
-// pinnedAlgorithms restituisce gli algoritmi di firma corrispondenti alle
+// PinnedAlgorithms restituisce gli algoritmi di firma corrispondenti alle
 // chiavi del server presenti in known_hosts.
-func pinnedAlgorithms(knownHostsPath string) ([]string, error) {
+func PinnedAlgorithms(knownHostsPath string) ([]string, error) {
 	data, err := os.ReadFile(knownHostsPath)
 	if err != nil {
 		return nil, err
