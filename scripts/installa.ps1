@@ -2,7 +2,18 @@
 # Uso: tasto destro > "Esegui con PowerShell", oppure:
 #   powershell -ExecutionPolicy Bypass -File .\installa.ps1
 $ErrorActionPreference = 'Stop'
+trap {
+    Write-Host ""
+    Write-Host "ERRORE: $_" -ForegroundColor Red
+    Read-Host "Premi Invio per chiudere"
+    exit 1
+}
 $src = Split-Path -Parent $MyInvocation.MyCommand.Path
+foreach ($f in 'RondoBackup.exe', 'restic.exe') {
+    if (-not (Test-Path (Join-Path $src $f))) {
+        throw "$f non trovato accanto a installa.ps1. Usa lo zip della release (RondoBackup-...-windows-amd64.zip), non il codice sorgente scaricato da GitHub."
+    }
+}
 $dst = Join-Path $env:LOCALAPPDATA 'Programs\RondoBackup'
 
 Get-Process RondoBackup -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -22,5 +33,7 @@ $s.WorkingDirectory = $dst
 $s.Description = 'Backup cifrati verso Hetzner Storage Box'
 $s.Save()
 
-Write-Host "RondoBackup installato in $dst"
+Write-Host "RondoBackup installato in $dst" -ForegroundColor Green
 Start-Process (Join-Path $dst 'RondoBackup.exe')
+Write-Host "Il pannello si apre nel browser; l'icona dello scudo è nella barra delle applicazioni."
+Read-Host "Premi Invio per chiudere"
