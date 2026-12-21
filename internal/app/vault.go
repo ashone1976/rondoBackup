@@ -80,23 +80,49 @@ func (a *App) rclone() (*vault.Rclone, error) {
 	}, nil
 }
 
-// VaultCreate crea l'unità cifrata protetta da code e la monta.
-// Restituisce il kit di recupero.
-func (a *App) VaultCreate(path, drive, cacheSize, code string) (string, error) {
+func validVaultSettings(a *App, path, drive, cacheSize string) (string, string, string, error) {
 	path = strings.Trim(strings.TrimSpace(path), "/")
 	drive = strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(drive), ":"))
 	cacheSize = strings.ToUpper(strings.TrimSpace(cacheSize))
 	if path == "" || strings.ContainsAny(path, "\"'`$;|&<>\\\n\r:") {
-		return "", errors.New("cartella remota non valida")
+		return "", "", "", errors.New("cartella remota non valida")
 	}
 	if path == strings.Trim(a.Store.Get().Storage.Path, "/") {
-		return "", errors.New("usa una cartella diversa da quella dei backup")
+		return "", "", "", errors.New("usa una cartella diversa da quella dei backup")
 	}
 	if !driveRe.MatchString(drive) {
-		return "", errors.New("lettera di unità non valida (D-Z)")
+		return "", "", "", errors.New("lettera di unità non valida (D-Z)")
 	}
 	if !sizeRe.MatchString(cacheSize) {
-		return "", errors.New("dimensione cache non valida (es. 10G)")
+		return "", "", "", errors.New("dimensione cache non valida (es. 10G)")
+	}
+	return path, drive, cacheSize, nil
+}
+
+// VaultSettings cambia cartella remota, lettera e cache (a unità bloccata),
+// per esempio dopo aver spostato i file su un sub-account.
+func (a *App) VaultSettings(path, drive, cacheSize string) error {
+	st := a.VaultStatus()
+	if st.Mounted || st.Busy != "" {
+		return errors.New("blocca prima l'unità")
+	}
+	path, drive, cacheSize, err := validVaultSettings(a, path, drive, cacheSize)
+	if err != nil {
+		return err
+	}
+	a.Logger.Printf("unità cifrata: impostazioni cambiate (cartella %s, unità %s:)", path, drive)
+	return a.Store.Update(func(c *config.Config) error {
+		c.Vault.Path, c.Vault.Drive, c.Vault.CacheMaxSize = path, drive, cacheSize
+		return nil
+	})
+}
+
+// VaultCreate crea l'unità cifrata protetta da code e la monta.
+// Restituisce il kit di recupero.
+func (a *App) VaultCreate(path, drive, cacheSize, code string) (string, error) {
+	path, drive, cacheSize, err := validVaultSettings(a, path, drive, cacheSize)
+	if err != nil {
+		return "", err
 	}
 	if err := vault.CheckCode(code); err != nil {
 		return "", err

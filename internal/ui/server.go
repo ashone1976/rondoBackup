@@ -114,6 +114,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/vault/kit", s.vaultKit)
 	api.HandleFunc("POST /api/vault/open", s.vaultOpen)
 	api.HandleFunc("POST /api/vault/forget", s.vaultForget)
+	api.HandleFunc("POST /api/vault/settings", s.vaultSettings)
 	mux.Handle("/api/", s.guard(api))
 	return s.secureHeaders(mux)
 }
@@ -859,6 +860,23 @@ func (s *Server) vaultForget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.App.VaultForget(in.Code); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) vaultSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Path         string `json:"path"`
+		Drive        string `json:"drive"`
+		CacheMaxSize string `json:"cache_max_size"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.App.VaultSettings(in.Path, in.Drive, in.CacheMaxSize); err != nil {
 		writeErr(w, err)
 		return
 	}

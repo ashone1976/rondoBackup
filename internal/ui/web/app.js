@@ -535,6 +535,8 @@ function renderVault() {
   }
   const state = v.busy === 'mounting' ? ['run', 'Montaggio…'] : v.busy === 'unmounting' ? ['run', `Caricamento e smontaggio… (${v.pending} file in attesa)`] : v.mounted ? ['ok', 'Sbloccata'] : ['warn', 'Bloccata'];
   $('#v-title').textContent = `Unità ${vc.drive}:`;
+  const sf = $('#v-settings-form');
+  if (!sf.dataset.filled) { sf.path.value = vc.path; sf.drive.value = vc.drive; sf.cache_max_size.value = vc.cache_max_size; sf.dataset.filled = '1'; }
   $('#v-badge').textContent = state[1];
   $('#v-badge').className = 'badge ' + state[0];
   $('#v-info').replaceChildren(
@@ -581,6 +583,11 @@ $('#v-change-form').addEventListener('submit', async (ev) => {
   const f = ev.target;
   if (f.new.value !== f.new2.value) { toast('I nuovi codici non coincidono', true); return; }
   try { await api('POST', '/api/vault/change-code', { old: f.old.value, new: f.new.value }); toast('Codice cambiato'); f.reset(); } catch (e) { toast(e.message, true); }
+});
+$('#v-settings-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  try { await api('POST', '/api/vault/settings', { path: f.path.value, drive: f.drive.value, cache_max_size: f.cache_max_size.value }); toast('Impostazioni dell\'unità salvate'); refresh(); } catch (e) { toast(e.message, true); }
 });
 $('#v-kit-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();

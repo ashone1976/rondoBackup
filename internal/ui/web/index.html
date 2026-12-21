@@ -174,6 +174,15 @@
         <button type="submit" class="secondary">Cambia</button>
       </form>
     </details>
+    <details class="top-space"><summary>Cartella remota, lettera e cache</summary>
+      <p class="muted small">Da cambiare solo a unità bloccata, per esempio dopo aver spostato i file su un sub-account. La chiave non cambia.</p>
+      <form id="v-settings-form" class="row gap wrap">
+        <label class="grow">Cartella sullo Storage Box <input name="path" class="mono"></label>
+        <label>Lettera <input name="drive" size="2" maxlength="1" class="num"></label>
+        <label>Cache max <input name="cache_max_size" class="num"></label>
+        <button type="submit" class="secondary">Salva</button>
+      </form>
+    </details>
     <details class="top-space"><summary>Kit di recupero dell'unità</summary>
       <form id="v-kit-form" class="row gap wrap top-space">
         <input name="code" type="password" placeholder="Codice" autocomplete="off">
