@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Compila RondoBackup per Windows e prepara lo zip di distribuzione.
+# restic viene compilato dal sorgente ufficiale alla versione indicata: il
+# modulo è verificato dal checksum database di Go (sum.golang.org).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VERSION="${VERSION:-$(git describe --tags --always 2>/dev/null || echo dev)}"
+RESTIC_VERSION="${RESTIC_VERSION:-v0.20.0}"
+OUT="dist/RondoBackup-${VERSION}-windows-amd64"
+rm -rf "$OUT" && mkdir -p "$OUT"
+
+export GOOS=windows GOARCH=amd64 CGO_ENABLED=0
+
+echo ">> restic ${RESTIC_VERSION}"
+GOBIN_TMP="$(mktemp -d)"
+( cd "$GOBIN_TMP" && GOFLAGS=-mod=mod GOOS=windows go install -trimpath -ldflags "-s -w" "github.com/restic/restic/cmd/restic@${RESTIC_VERSION}" )
+cp "$(go env GOPATH)/bin/windows_amd64/restic.exe" "$OUT/restic.exe"
+
+echo ">> RondoBackup ${VERSION}"
+go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VERSION}" -o "$OUT/RondoBackup.exe" ./cmd/rondobackup
+
+# PowerShell 5.1 richiede il BOM per leggere correttamente UTF-8; Blocco note preferisce CRLF.
+{ printf '\xEF\xBB\xBF'; sed 's/$/\r/' scripts/installa.ps1; } > "$OUT/installa.ps1"
+sed 's/$/\r/' docs/LEGGIMI-INSTALLAZIONE.txt > "$OUT/LEGGIMI.txt"
+( cd "$OUT" && sha256sum RondoBackup.exe restic.exe > SHA256SUMS.txt )
+( cd dist && rm -f "$(basename "$OUT").zip" && zip -qr "$(basename "$OUT").zip" "$(basename "$OUT")" )
+echo ">> dist/$(basename "$OUT").zip"

@@ -1,0 +1,742 @@
+// Package ui espone il pannello di controllo su 127.0.0.1.
+//
+// Il pannello è protetto da un token casuale a 256 bit, consegnato al browser
+// solo tramite il link aperto dalla tray e conservato in un cookie HttpOnly
+// SameSite=Strict. Ogni chiamata API richiede anche un'intestazione
+// personalizzata (protezione CSRF) e un header Host corretto (protezione da
+// DNS rebinding).
+package ui
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"rondobackup/internal/app"
+	"rondobackup/internal/config"
+	"rondobackup/internal/platform"
+	"rondobackup/internal/schedule"
+	"rondobackup/internal/secret"
+)
+
+//go:embed web
+var webFS embed.FS
+
+const cookieName = "rb_session"
+
+// Server è il pannello web locale.
+type Server struct {
+	App   *app.App
+	token string
+	addr  string
+	ln    net.Listener
+	// Quit chiude l'applicazione (usato dal riavvio come amministratore).
+	Quit func()
+}
+
+// Start avvia il server su una porta casuale di 127.0.0.1.
+func Start(a *app.App) (*Server, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{App: a, token: base64.RawURLEncoding.EncodeToString(b), ln: ln, addr: ln.Addr().String()}
+	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(ln)
+	return s, nil
+}
+
+// URL restituisce il link (con token) da aprire nel browser.
+func (s *Server) URL() string {
+	return "http://" + s.addr + "/login?t=" + s.token
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(webFS, "web")
+	files := http.FileServer(http.FS(static))
+
+	mux.HandleFunc("GET /login", s.login)
+	mux.Handle("/", s.page(files))
+
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/status", s.status)
+	api.HandleFunc("POST /api/storage", s.saveStorage)
+	api.HandleFunc("POST /api/storage/probe", s.probe)
+	api.HandleFunc("POST /api/storage/confirm", s.confirm)
+	api.HandleFunc("POST /api/storage/pubkey", s.pubkey)
+	api.HandleFunc("POST /api/storage/install", s.install)
+	api.HandleFunc("POST /api/storage/test", s.testKey)
+	api.HandleFunc("POST /api/repo/create", s.createRepo)
+	api.HandleFunc("POST /api/repo/connect", s.connectRepo)
+	api.HandleFunc("GET /api/repo/kit", s.kit)
+	api.HandleFunc("POST /api/jobs", s.saveJob)
+	api.HandleFunc("DELETE /api/jobs/{id}", s.deleteJob)
+	api.HandleFunc("POST /api/jobs/{id}/run", s.runJob)
+	api.HandleFunc("POST /api/cancel", s.cancel)
+	api.HandleFunc("POST /api/maintenance/{kind}", s.maintenance)
+	api.HandleFunc("GET /api/snapshots", s.snapshots)
+	api.HandleFunc("GET /api/ls", s.ls)
+	api.HandleFunc("POST /api/restore", s.restore)
+	api.HandleFunc("GET /api/fs", s.browse)
+	api.HandleFunc("POST /api/smtp", s.saveSMTP)
+	api.HandleFunc("POST /api/smtp/test", s.testSMTP)
+	api.HandleFunc("POST /api/settings", s.saveSettings)
+	api.HandleFunc("GET /api/log", s.logTail)
+	api.HandleFunc("POST /api/open-folder", s.openFolder)
+	api.HandleFunc("POST /api/relaunch-admin", s.relaunchAdmin)
+	mux.Handle("/api/", s.guard(api))
+	return s.secureHeaders(mux)
+}
+
+func (s *Server) secureHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != s.addr {
+			http.Error(w, "host non valido", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		h.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) authed(r *http.Request) bool {
+	c, err := r.Cookie(cookieName)
+	return err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) == 1
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("t")), []byte(s.token)) != 1 {
+		http.Error(w, "link non valido: apri il pannello dall'icona di RondoBackup", http.StatusForbidden)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) page(files http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.authed(r) {
+			http.Error(w, "accesso negato: apri il pannello dall'icona di RondoBackup nella barra delle applicazioni", http.StatusForbidden)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) guard(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.authed(r) || r.Header.Get("X-RondoBackup") != "1" {
+			http.Error(w, "accesso negato", http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		h.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+func readBody(r *http.Request, v any) error {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("richiesta non valida: %w", err)
+	}
+	return nil
+}
+
+func ok(w http.ResponseWriter) { writeJSON(w, map[string]bool{"ok": true}) }
+
+// ---- stato ----
+
+type jobView struct {
+	config.Job
+	State   *config.JobState `json:"state"`
+	NextRun *time.Time       `json:"next_run"`
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	a := s.App
+	cfg := a.Store.Get()
+	st, run := a.State()
+	var jobs []jobView
+	for _, j := range cfg.Jobs {
+		jv := jobView{Job: j, State: st.Jobs[j.ID]}
+		if j.Enabled && j.Schedule.Mode != "manual" {
+			ref := a.Started
+			if jv.State != nil && !jv.State.LastRun.IsZero() {
+				ref = jv.State.LastRun
+			}
+			if n := schedule.Next(j.Schedule, ref); !n.IsZero() {
+				jv.NextRun = &n
+			}
+		}
+		jobs = append(jobs, jv)
+	}
+	storage := cfg.Storage
+	storage.RepoPasswordEnc = ""
+	smtp := cfg.SMTP
+	hasSMTPPw := smtp.PasswordEnc != ""
+	smtp.PasswordEnc = ""
+	ready := ""
+	if err := a.Ready(); err != nil {
+		ready = err.Error()
+	}
+	pub := ""
+	if data, err := os.ReadFile(a.KeyFile + ".pub"); err == nil {
+		pub = strings.TrimSpace(string(data))
+	}
+	overall, msg := a.OverallStatus()
+	writeJSON(w, map[string]any{
+		"hostname":          a.Hostname,
+		"storage":           storage,
+		"smtp":              smtp,
+		"smtp_has_password": hasSMTPPw,
+		"maintenance":       cfg.Maintenance,
+		"autostart":         cfg.Autostart,
+		"autostart_admin":   cfg.AutostartAdmin,
+		"jobs":              jobs,
+		"run":               run,
+		"state":             map[string]any{"last_prune": st.LastPrune, "last_check": st.LastCheck, "last_check_status": st.LastCheckStatus},
+		"ready_error":       ready,
+		"elevated":          platform.IsElevated(),
+		"restic":            platform.FindRestic(),
+		"ssh":               platform.FindSSH(),
+		"public_key":        pub,
+		"overall":           overall,
+		"overall_msg":       msg,
+		"log_path":          a.LogPath(),
+		"data_dir":          a.DataDir,
+	})
+}
+
+// ---- destinazione ----
+
+func (s *Server) saveStorage(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Host           string `json:"host"`
+		Port           int    `json:"port"`
+		User           string `json:"user"`
+		Path           string `json:"path"`
+		Compression    string `json:"compression"`
+		LimitUploadKiB int    `json:"limit_upload_kib"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	err := s.App.SaveStorage(config.Storage{Host: in.Host, Port: in.Port, User: in.User, Path: in.Path, Compression: in.Compression, LimitUploadKiB: in.LimitUploadKiB})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
+	fp, err := s.App.ProbeHostKey()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"fingerprint": fp})
+}
+
+func (s *Server) confirm(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Fingerprint string `json:"fingerprint"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.App.ConfirmHostKey(in.Fingerprint); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) pubkey(w http.ResponseWriter, r *http.Request) {
+	pub, err := s.App.PublicKey()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"public_key": pub})
+}
+
+func (s *Server) install(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.App.InstallKey(in.Password); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) testKey(w http.ResponseWriter, r *http.Request) {
+	if err := s.App.TestKey(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.App.CreateRepo(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	kit, err := s.App.RecoveryKit()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"kit": kit})
+}
+
+func (s *Server) connectRepo(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.App.ConnectRepo(in.Password); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) kit(w http.ResponseWriter, r *http.Request) {
+	kit, err := s.App.RecoveryKit()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="RondoBackup-kit-di-recupero.txt"`)
+	io.WriteString(w, strings.ReplaceAll(kit, "\n", "\r\n"))
+}
+
+// ---- lavori ----
+
+func newID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%x", b)
+}
+
+func (s *Server) saveJob(w http.ResponseWriter, r *http.Request) {
+	var j config.Job
+	if err := readBody(r, &j); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if j.ID == "" {
+		j.ID = newID()
+	}
+	j.Paths = cleanList(j.Paths)
+	j.Excludes = cleanList(j.Excludes)
+	if err := j.Validate(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	err := s.App.Store.Update(func(c *config.Config) error {
+		for i := range c.Jobs {
+			if c.Jobs[i].ID == j.ID {
+				c.Jobs[i] = j
+				return nil
+			}
+		}
+		c.Jobs = append(c.Jobs, j)
+		return nil
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"id": j.ID})
+}
+
+func cleanList(in []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.App.Store.Update(func(c *config.Config) error {
+		for i := range c.Jobs {
+			if c.Jobs[i].ID == id {
+				c.Jobs = append(c.Jobs[:i], c.Jobs[i+1:]...)
+				return nil
+			}
+		}
+		return errors.New("lavoro inesistente")
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) runJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.App.Busy() {
+		writeErr(w, app.ErrBusy)
+		return
+	}
+	if err := s.App.Ready(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	go func() {
+		if err := s.App.RunJob(id); err != nil {
+			s.App.Logger.Printf("esecuzione manuale %s: %v", id, err)
+		}
+	}()
+	ok(w)
+}
+
+func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
+	s.App.Cancel()
+	ok(w)
+}
+
+func (s *Server) maintenance(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
+	if kind != "prune" && kind != "check" {
+		writeErr(w, errors.New("operazione sconosciuta"))
+		return
+	}
+	if s.App.Busy() {
+		writeErr(w, app.ErrBusy)
+		return
+	}
+	go s.App.Maintenance(kind)
+	ok(w)
+}
+
+// ---- ripristino ----
+
+func (s *Server) snapshots(w http.ResponseWriter, r *http.Request) {
+	rs, err := s.App.Restic()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	snaps, err := rs.Snapshots(r.Context(), r.URL.Query().Get("job"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	sort.Slice(snaps, func(i, j int) bool { return snaps[i].Time.After(snaps[j].Time) })
+	writeJSON(w, snaps)
+}
+
+func (s *Server) ls(w http.ResponseWriter, r *http.Request) {
+	rs, err := s.App.Restic()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	snap := r.URL.Query().Get("snap")
+	if !isHex(snap) {
+		writeErr(w, errors.New("snapshot non valido"))
+		return
+	}
+	nodes, err := rs.List(r.Context(), snap, r.URL.Query().Get("dir"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	sort.Slice(nodes, func(i, j int) bool {
+		if (nodes[i].Type == "dir") != (nodes[j].Type == "dir") {
+			return nodes[i].Type == "dir"
+		}
+		return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name)
+	})
+	writeJSON(w, nodes)
+}
+
+func isHex(s string) bool {
+	if len(s) < 8 || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Snapshot string   `json:"snapshot"`
+		Target   string   `json:"target"`
+		Includes []string `json:"includes"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !isHex(in.Snapshot) {
+		writeErr(w, errors.New("snapshot non valido"))
+		return
+	}
+	if !filepath.IsAbs(in.Target) {
+		writeErr(w, errors.New("la cartella di destinazione deve essere un percorso assoluto"))
+		return
+	}
+	if s.App.Busy() {
+		writeErr(w, app.ErrBusy)
+		return
+	}
+	go func() {
+		if err := s.App.Restore(in.Snapshot, in.Target, cleanList(in.Includes)); err != nil {
+			s.App.Logger.Printf("ripristino fallito: %v", err)
+		} else {
+			s.App.Logger.Printf("ripristino completato in %s", in.Target)
+		}
+	}()
+	ok(w)
+}
+
+// ---- selezione cartelle ----
+
+type fsEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	var out []fsEntry
+	if p == "" {
+		if runtime.GOOS == "windows" {
+			for c := 'A'; c <= 'Z'; c++ {
+				d := string(c) + `:\`
+				if _, err := os.Stat(d); err == nil {
+					out = append(out, fsEntry{Name: d, Path: d})
+				}
+			}
+			if home, err := os.UserHomeDir(); err == nil {
+				out = append([]fsEntry{{Name: "Cartella utente (" + home + ")", Path: home}}, out...)
+			}
+		} else {
+			out = append(out, fsEntry{Name: "/", Path: "/"})
+			if home, err := os.UserHomeDir(); err == nil {
+				out = append(out, fsEntry{Name: home, Path: home})
+			}
+		}
+		writeJSON(w, map[string]any{"path": "", "parent": "", "entries": out})
+		return
+	}
+	if !filepath.IsAbs(p) {
+		writeErr(w, errors.New("percorso non valido"))
+		return
+	}
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			out = append(out, fsEntry{Name: e.Name(), Path: filepath.Join(p, e.Name())})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	parent := filepath.Dir(filepath.Clean(p))
+	if parent == filepath.Clean(p) {
+		parent = ""
+	}
+	writeJSON(w, map[string]any{"path": p, "parent": parent, "entries": out})
+}
+
+// ---- email e impostazioni ----
+
+func (s *Server) saveSMTP(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		config.SMTP
+		Password string `json:"password"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if in.Security != "tls" && in.Security != "starttls" {
+		writeErr(w, errors.New("sicurezza deve essere tls o starttls"))
+		return
+	}
+	in.To = cleanList(in.To)
+	err := s.App.Store.Update(func(c *config.Config) error {
+		enc := c.SMTP.PasswordEnc
+		if in.Password != "" {
+			var err error
+			if enc, err = secret.Protect(in.Password); err != nil {
+				return err
+			}
+		}
+		c.SMTP = in.SMTP
+		c.SMTP.PasswordEnc = enc
+		return nil
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) testSMTP(w http.ResponseWriter, r *http.Request) {
+	err := s.App.SendMail("[RondoBackup] Email di prova da "+s.App.Hostname,
+		"Se leggi questo messaggio, le notifiche di RondoBackup funzionano.\n")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Autostart      bool               `json:"autostart"`
+		AutostartAdmin bool               `json:"autostart_admin"`
+		Maintenance    config.Maintenance `json:"maintenance"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m := in.Maintenance
+	if m.CheckReadDataPercent < 0 || m.CheckReadDataPercent > 100 || m.PruneEveryDays < 0 || m.CheckEveryDays < 0 {
+		writeErr(w, errors.New("valori di manutenzione non validi"))
+		return
+	}
+	cur := s.App.Store.Get()
+	admin := in.Autostart && in.AutostartAdmin
+	if admin != (cur.Autostart && cur.AutostartAdmin) {
+		if err := platform.SetAdminTask(admin); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if err := platform.SetAutostart(in.Autostart && !admin); err != nil {
+		writeErr(w, err)
+		return
+	}
+	err := s.App.Store.Update(func(c *config.Config) error {
+		c.Autostart = in.Autostart
+		c.AutostartAdmin = in.AutostartAdmin
+		c.Maintenance = m
+		return nil
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) logTail(w http.ResponseWriter, r *http.Request) {
+	data, err := os.ReadFile(s.App.LogPath())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	lines := strings.Split(string(data), "\n")
+	if len(lines) > 400 {
+		lines = lines[len(lines)-400:]
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	io.WriteString(w, strings.Join(lines, "\n"))
+}
+
+func (s *Server) openFolder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Which string `json:"which"`
+	}
+	if err := readBody(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	dir := s.App.DataDir
+	if in.Which == "logs" {
+		dir = filepath.Dir(s.App.LogPath())
+	}
+	if err := platform.OpenFolder(dir); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+func (s *Server) relaunchAdmin(w http.ResponseWriter, r *http.Request) {
+	if s.App.Busy() {
+		writeErr(w, app.ErrBusy)
+		return
+	}
+	if err := platform.RelaunchElevated(); err != nil {
+		writeErr(w, fmt.Errorf("riavvio annullato o non riuscito: %w", err))
+		return
+	}
+	ok(w)
+	if s.Quit != nil {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			s.Quit()
+		}()
+	}
+}

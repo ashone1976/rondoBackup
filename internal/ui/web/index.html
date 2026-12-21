@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RondoBackup</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo" aria-hidden="true"></span>RondoBackup</div>
+  <div id="overall" class="pill">…</div>
+</header>
+<div class="layout">
+<nav id="nav">
+  <button data-tab="home" class="active">Panoramica</button>
+  <button data-tab="jobs">Lavori di backup</button>
+  <button data-tab="restore">Ripristino</button>
+  <button data-tab="storage">Destinazione</button>
+  <button data-tab="mail">Notifiche email</button>
+  <button data-tab="settings">Impostazioni</button>
+  <button data-tab="log">Registro</button>
+</nav>
+<main>
+
+<!-- PANORAMICA -->
+<section id="tab-home" class="tab active">
+  <div id="setup-banner" class="banner warn hidden"></div>
+  <div id="run-card" class="card hidden">
+    <div class="row space"><h3 id="run-title">Backup in corso</h3><button id="run-cancel" class="danger small">Interrompi</button></div>
+    <div class="progress"><div id="run-bar"></div></div>
+    <div id="run-detail" class="muted small mono"></div>
+  </div>
+  <h2>Lavori</h2>
+  <div id="home-jobs" class="grid"></div>
+  <p id="home-empty" class="muted hidden">Nessun lavoro configurato. Vai su <b>Lavori di backup</b> per crearne uno.</p>
+  <h2>Repository</h2>
+  <div class="card">
+    <div id="repo-info" class="kv"></div>
+    <div class="row gap top-space">
+      <button id="btn-check" class="secondary">Verifica integrità ora</button>
+      <button id="btn-prune" class="secondary">Libera spazio ora</button>
+    </div>
+  </div>
+</section>
+
+<!-- LAVORI -->
+<section id="tab-jobs" class="tab">
+  <div class="row space"><h2>Lavori di backup</h2><button id="job-new">+ Nuovo lavoro</button></div>
+  <div id="jobs-list"></div>
+  <form id="job-form" class="card hidden">
+    <h3 id="job-form-title">Nuovo lavoro</h3>
+    <input type="hidden" name="id">
+    <label>Nome <input name="name" required placeholder="es. Documenti e foto"></label>
+    <label class="check"><input type="checkbox" name="enabled" checked> Attivo</label>
+
+    <fieldset><legend>Cartelle da salvare</legend>
+      <ul id="job-paths" class="paths"></ul>
+      <button type="button" id="job-add-path" class="secondary small">+ Aggiungi cartella</button>
+    </fieldset>
+
+    <fieldset><legend>Esclusioni</legend>
+      <label>Uno schema per riga (es. <span class="mono">*.tmp</span>, <span class="mono">node_modules</span>, <span class="mono">C:\Users\*\AppData\Local\Temp</span>)
+        <textarea name="excludes" rows="4" class="mono"></textarea></label>
+      <div class="row gap">
+        <label class="check"><input type="checkbox" name="exclude_caches" checked> Salta cartelle di cache</label>
+        <label>Salta file più grandi di <input name="exclude_larger_than" placeholder="es. 4G" size="6"></label>
+      </div>
+    </fieldset>
+
+    <fieldset><legend>Pianificazione</legend>
+      <div class="row gap wrap">
+        <label>Modalità
+          <select name="mode">
+            <option value="manual">Solo manuale</option>
+            <option value="interval">Ogni N minuti/ore</option>
+            <option value="daily">Ogni giorno</option>
+            <option value="weekly">Giorni della settimana</option>
+          </select></label>
+        <label class="m-interval">Ogni <input type="number" name="interval_value" min="1" value="4" class="num">
+          <select name="interval_unit"><option value="60">ore</option><option value="1">minuti</option></select></label>
+        <label class="m-times">Orari (separati da virgola) <input name="times" placeholder="12:30, 21:00"></label>
+      </div>
+      <div class="m-weekdays row gap wrap" id="weekdays"></div>
+      <label class="check m-auto"><input type="checkbox" name="catch_up" checked> Se il PC era spento all'orario previsto, esegui appena possibile</label>
+    </fieldset>
+
+    <fieldset><legend>Versioni da conservare</legend>
+      <div class="row gap wrap">
+        <label>Ultime <input type="number" name="keep_last" min="0" class="num"></label>
+        <label>Giornaliere <input type="number" name="keep_daily" min="0" class="num"></label>
+        <label>Settimanali <input type="number" name="keep_weekly" min="0" class="num"></label>
+        <label>Mensili <input type="number" name="keep_monthly" min="0" class="num"></label>
+        <label>Annuali <input type="number" name="keep_yearly" min="0" class="num"></label>
+      </div>
+      <p class="muted small">Lascia tutto a 0 per conservare ogni versione per sempre.</p>
+    </fieldset>
+
+    <fieldset><legend>File aperti</legend>
+      <label class="check"><input type="checkbox" name="use_vss"> Usa le copie shadow di Windows (VSS) per salvare anche file aperti, come Outlook (.pst) o database</label>
+      <p id="vss-note" class="muted small"></p>
+    </fieldset>
+
+    <div class="row gap">
+      <button type="submit">Salva lavoro</button>
+      <button type="button" id="job-cancel" class="secondary">Annulla</button>
+    </div>
+    <p class="error" id="job-error"></p>
+  </form>
+</section>
+
+<!-- RIPRISTINO -->
+<section id="tab-restore" class="tab">
+  <h2>Ripristino</h2>
+  <div class="card">
+    <div class="row gap wrap">
+      <label>Lavoro <select id="rs-job"></select></label>
+      <button id="rs-load" class="secondary">Carica versioni</button>
+    </div>
+    <div id="rs-snaps" class="list top-space"></div>
+  </div>
+  <div id="rs-browser" class="card hidden">
+    <h3 id="rs-title"></h3>
+    <div class="crumbs mono small" id="rs-crumbs"></div>
+    <div id="rs-files" class="list files"></div>
+    <div class="row gap wrap top-space">
+      <label class="grow">Ripristina in <input id="rs-target" class="mono" placeholder="C:\Ripristino"></label>
+      <button id="rs-pick-target" type="button" class="secondary">Sfoglia…</button>
+    </div>
+    <p class="muted small">I file vengono ripristinati nella cartella scelta, ricreando il percorso originale. Nessun file esistente viene sovrascritto altrove.</p>
+    <div class="row gap">
+      <button id="rs-go">Ripristina selezionati</button>
+      <button id="rs-go-all" class="secondary">Ripristina tutta la versione</button>
+    </div>
+    <p class="error" id="rs-error"></p>
+  </div>
+</section>
+
+<!-- DESTINAZIONE -->
+<section id="tab-storage" class="tab">
+  <h2>Destinazione: Hetzner Storage Box</h2>
+  <ol class="steps">
+    <li class="card">
+      <h3>1. Dati di accesso</h3>
+      <p class="muted small">Consigliato: crea nel pannello Hetzner un <b>sub-account</b> dedicato a questo PC, con SSH attivo. Così questo PC non può vedere né cancellare i backup di Proxmox.</p>
+      <form id="storage-form" class="row gap wrap">
+        <label class="grow">Host <input name="host" placeholder="u123456.your-storagebox.de" required></label>
+        <label>Porta <input name="port" type="number" value="23" class="num"></label>
+        <label>Utente <input name="user" placeholder="u123456-sub1" required></label>
+        <label class="grow">Cartella remota <input name="path" class="mono" placeholder="rondobackup/pc"></label>
+        <label>Compressione <select name="compression"><option value="auto">Automatica</option><option value="max">Massima</option><option value="off">Nessuna</option></select></label>
+        <label>Limite upload KiB/s <input name="limit_upload_kib" type="number" min="0" value="0" class="num"></label>
+        <button type="submit">Salva</button>
+      </form>
+    </li>
+    <li class="card">
+      <h3>2. Verifica l'identità del server</h3>
+      <p class="muted small">Confronta l'impronta con quella pubblicata da Hetzner nella documentazione dello Storage Box. Una volta confermata, ogni connessione verso un server con chiave diversa viene bloccata.</p>
+      <div class="row gap wrap"><button id="st-probe" class="secondary">Leggi impronta</button><span id="st-fp" class="mono"></span><button id="st-confirm" class="hidden">Confermo, è corretta</button></div>
+    </li>
+    <li class="card">
+      <h3>3. Chiave SSH del PC</h3>
+      <p class="muted small">Il PC accede con una chiave Ed25519 propria. Inserisci una volta la password dello Storage Box (o del sub-account) per installarla: la password non viene salvata.</p>
+      <div class="row gap wrap">
+        <input id="st-pw" type="password" placeholder="Password Storage Box" autocomplete="off">
+        <button id="st-install">Installa chiave</button>
+        <button id="st-test" class="secondary">Prova accesso</button>
+      </div>
+      <details class="top-space"><summary class="small">Chiave pubblica (per installazione manuale)</summary><pre id="st-pub" class="mono small prewrap"></pre></details>
+    </li>
+    <li class="card">
+      <h3>4. Repository cifrato</h3>
+      <p class="muted small">Il repository è cifrato con una password casuale a 256 bit, salvata su questo PC protetta da Windows. Riceverai un <b>kit di recupero</b>: stampalo e conservalo lontano dal PC. Senza di esso, se perdi il PC, i backup non si possono aprire.</p>
+      <div class="row gap wrap">
+        <button id="st-create">Crea nuovo repository</button>
+        <span class="muted">oppure</span>
+        <input id="st-existing" type="password" placeholder="Password repository esistente" autocomplete="off">
+        <button id="st-connect" class="secondary">Collega repository esistente</button>
+      </div>
+      <div id="st-repo-ok" class="hidden top-space">
+        <span class="badge ok">Repository collegato</span>
+        <a id="st-kit" class="button secondary small" href="/api/repo/kit">Scarica kit di recupero</a>
+      </div>
+    </li>
+  </ol>
+  <p class="error" id="st-error"></p>
+  <div id="kit-dialog" class="modal hidden">
+    <div class="card">
+      <h3>Kit di recupero</h3>
+      <p><b>Stampalo o salvalo su una chiavetta, ora.</b> Contiene la password del repository. Senza di essa i backup non sono recuperabili da nessuno.</p>
+      <pre id="kit-text" class="mono small prewrap"></pre>
+      <div class="row gap"><button id="kit-download">Scarica come file</button><button id="kit-close" class="secondary">L'ho conservato</button></div>
+    </div>
+  </div>
+</section>
+
+<!-- EMAIL -->
+<section id="tab-mail" class="tab">
+  <h2>Notifiche email</h2>
+  <form id="mail-form" class="card">
+    <label class="check"><input type="checkbox" name="enabled"> Invia email</label>
+    <div class="row gap wrap">
+      <label class="grow">Server SMTP <input name="host" placeholder="smtp.office365.com"></label>
+      <label>Porta <input name="port" type="number" value="587" class="num"></label>
+      <label>Sicurezza <select name="security"><option value="starttls">STARTTLS (587)</option><option value="tls">TLS (465)</option></select></label>
+    </div>
+    <div class="row gap wrap">
+      <label class="grow">Utente <input name="username" autocomplete="off"></label>
+      <label class="grow">Password <input name="password" type="password" autocomplete="new-password" placeholder="(invariata)"></label>
+    </div>
+    <div class="row gap wrap">
+      <label class="grow">Mittente <input name="from" placeholder="backup@tuodominio.it"></label>
+      <label class="grow">Destinatari (virgola) <input name="to" placeholder="tu@tuodominio.it"></label>
+    </div>
+    <p class="muted small">Gli errori vengono sempre notificati. Inoltre:</p>
+    <label class="check"><input type="checkbox" name="on_warning"> backup completati con file non letti</label>
+    <label class="check"><input type="checkbox" name="on_success"> anche i backup riusciti</label>
+    <div class="row gap"><button type="submit">Salva</button><button type="button" id="mail-test" class="secondary">Invia email di prova</button></div>
+    <p class="error" id="mail-error"></p>
+  </form>
+</section>
+
+<!-- IMPOSTAZIONI -->
+<section id="tab-settings" class="tab">
+  <h2>Impostazioni</h2>
+  <form id="settings-form" class="card">
+    <label class="check"><input type="checkbox" name="autostart"> Avvia RondoBackup all'accesso a Windows</label>
+    <label class="check"><input type="checkbox" name="autostart_admin"> …come amministratore, così VSS può salvare i file aperti (attività pianificata, nessuna richiesta UAC a ogni avvio)</label>
+    <p id="admin-note" class="muted small"></p>
+    <div class="row gap wrap">
+      <label>Libera spazio ogni <input type="number" name="prune_every_days" min="0" class="num"> giorni</label>
+      <label>Verifica integrità ogni <input type="number" name="check_every_days" min="0" class="num"> giorni</label>
+      <label>rileggendo il <input type="number" name="check_read_data_percent" min="0" max="100" class="num"> % dei dati</label>
+    </div>
+    <button type="submit">Salva</button>
+    <p class="error" id="settings-error"></p>
+  </form>
+  <div class="card">
+    <h3>Sistema</h3>
+    <div id="sys-info" class="kv"></div>
+    <div class="row gap top-space"><button id="open-data" class="secondary">Apri cartella dati</button><button id="relaunch-admin" class="secondary">Riavvia come amministratore</button></div>
+  </div>
+</section>
+
+<!-- LOG -->
+<section id="tab-log" class="tab">
+  <div class="row space"><h2>Registro</h2><div class="row gap"><button id="log-refresh" class="secondary small">Aggiorna</button><button id="log-open" class="secondary small">Apri cartella</button></div></div>
+  <pre id="log-text" class="log mono small"></pre>
+</section>
+</main>
+</div>
+
+<div id="picker" class="modal hidden">
+  <div class="card">
+    <h3>Scegli una cartella</h3>
+    <div id="picker-path" class="mono small crumbs"></div>
+    <div id="picker-list" class="list files"></div>
+    <div class="row gap top-space"><button id="picker-ok">Seleziona questa cartella</button><button id="picker-cancel" class="secondary">Annulla</button></div>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>
