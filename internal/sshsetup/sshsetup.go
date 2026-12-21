@@ -106,12 +106,47 @@ func clientConfig(user string, auth ssh.AuthMethod, knownHostsPath string) (*ssh
 	if err != nil {
 		return nil, fmt.Errorf("chiave del server non ancora confermata: %w", err)
 	}
+	algos, err := pinnedAlgorithms(knownHostsPath)
+	if err != nil {
+		return nil, err
+	}
 	return &ssh.ClientConfig{
 		User:            user,
 		Auth:            []ssh.AuthMethod{auth},
 		HostKeyCallback: cb,
-		Timeout:         20 * time.Second,
+		// Il server offre più tipi di chiave (RSA, ECDSA, Ed25519): bisogna
+		// chiedere proprio il tipo fissato in known_hosts, altrimenti il
+		// server presenta un'altra chiave e la verifica fallisce.
+		HostKeyAlgorithms: algos,
+		Timeout:           20 * time.Second,
 	}, nil
+}
+
+// pinnedAlgorithms restituisce gli algoritmi di firma corrispondenti alle
+// chiavi del server presenti in known_hosts.
+func pinnedAlgorithms(knownHostsPath string) ([]string, error) {
+	data, err := os.ReadFile(knownHostsPath)
+	if err != nil {
+		return nil, err
+	}
+	var algos []string
+	for len(data) > 0 {
+		_, _, key, _, rest, err := ssh.ParseKnownHosts(data)
+		if err != nil {
+			break
+		}
+		data = rest
+		switch t := key.Type(); t {
+		case ssh.KeyAlgoRSA:
+			algos = append(algos, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256)
+		default:
+			algos = append(algos, t)
+		}
+	}
+	if len(algos) == 0 {
+		return nil, errors.New("nessuna chiave del server in known_hosts: ripeti la conferma dell'impronta")
+	}
+	return algos, nil
 }
 
 // InstallKey installa la chiave pubblica sullo Storage Box con il comando
