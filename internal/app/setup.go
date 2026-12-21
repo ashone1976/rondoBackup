@@ -104,13 +104,21 @@ func (a *App) InstallKey(password string) error {
 	if err := sshsetup.InstallKey(s.Host, s.Port, s.User, password, a.KnownHosts, pub); err != nil {
 		return err
 	}
-	return sshsetup.TestKey(s.Host, s.Port, s.User, a.KeyFile, a.KnownHosts)
+	if err := sshsetup.TestKey(s.Host, s.Port, s.User, a.KeyFile, a.KnownHosts); err != nil {
+		return err
+	}
+	a.Logger.Printf("chiave SSH installata su %s@%s e accesso verificato", s.User, s.Host)
+	return nil
 }
 
 // TestKey verifica l'accesso SSH con la chiave del PC.
 func (a *App) TestKey() error {
 	s := a.Store.Get().Storage
-	return sshsetup.TestKey(s.Host, s.Port, s.User, a.KeyFile, a.KnownHosts)
+	if err := sshsetup.TestKey(s.Host, s.Port, s.User, a.KeyFile, a.KnownHosts); err != nil {
+		return err
+	}
+	a.Logger.Printf("accesso SSH con chiave riuscito su %s@%s", s.User, s.Host)
+	return nil
 }
 
 // CreateRepo genera una password casuale a 256 bit e crea il repository.

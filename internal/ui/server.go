@@ -58,6 +58,7 @@ func Start(a *app.App) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	errLog = a.Logger.Printf
 	s := &Server{App: a, token: base64.RawURLEncoding.EncodeToString(b), ln: ln, addr: ln.Addr().String()}
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
@@ -161,7 +162,13 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// errLog riceve gli errori mostrati nel pannello, così finiscono anche nel registro.
+var errLog func(format string, a ...any)
+
 func writeErr(w http.ResponseWriter, err error) {
+	if errLog != nil {
+		errLog("pannello: %v", err)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
