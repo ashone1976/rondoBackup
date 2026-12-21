@@ -26,7 +26,7 @@ import (
 )
 
 // Repo è il repository GitHub delle release.
-const Repo = "ashone1976/rondobackup"
+const Repo = "ashone1976/rondoBackup"
 
 // PublicKey è la chiave pubblica Ed25519 che firma le release.
 const PublicKey = "CgQgcmx4IxLptY6+SQSKaXhJMMkHwPgtsnSG2iPG0ZU="
