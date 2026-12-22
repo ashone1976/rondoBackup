@@ -29,8 +29,8 @@ func (u *ui) makeSections() {
 		{title: "Ripristino", glyph: glyphRestore, build: u.restoreWidgets},
 		{title: "Unità cifrata", glyph: glyphLock, build: u.webWidgets("Unità cifrata", "vault", "Crea, sblocca e gestisci l'unità cifrata sullo Storage Box.")},
 		{title: "Destinazione", glyph: glyphCloud, build: u.webWidgets("Destinazione", "storage", "Storage Box, chiave SSH e repository.")},
-		{title: "Notifiche email", glyph: glyphMail, build: u.webWidgets("Notifiche email", "mail", "Server SMTP e indirizzi per gli avvisi.")},
-		{title: "Impostazioni", glyph: glyphSettings, build: u.webWidgets("Impostazioni", "settings", "Avvio automatico, manutenzione e aggiornamenti.")},
+		{title: "Notifiche email", glyph: glyphMail, build: u.mailWidgets},
+		{title: "Impostazioni", glyph: glyphSettings, build: u.settingsWidgets},
 		{title: "Registro", glyph: glyphLog, build: u.logWidgets},
 	}
 }
@@ -150,7 +150,7 @@ func (u *ui) sidebar() []Widget {
 	}
 	return []Widget{
 		// Logo e nome come nell'intestazione di rondochat.com.
-		Composite{MaxSize: Size{Height: 80}, Layout: HBox{Margins: Margins{Left: 14, Top: 12, Right: 8, Bottom: 22}, Spacing: 10}, Children: []Widget{
+		Composite{MaxSize: Size{Width: 220, Height: 80}, Layout: HBox{Margins: Margins{Left: 14, Top: 12, Right: 8, Bottom: 22}, Spacing: 10}, Children: []Widget{
 			logoWidget(40, u.th.navBg),
 			Composite{MinSize: Size{Width: 140}, Layout: VBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{
 				Label{Text: "Rondo Backup", Font: Font{Family: fontBody, PointSize: 15, Bold: true}, TextColor: u.th.navText},
@@ -248,12 +248,13 @@ func (u *ui) openSection(sec *section) {
 	if u.th.cards {
 		bg = SolidColorBrush{Color: u.th.bg}
 	}
+	// Senza HorizontalFixed: con la sola barra verticale la ScrollView non si
+	// allarga e la finestra resterebbe con dei vuoti ai lati.
 	err := ScrollView{
-		AssignTo:        &page,
-		Background:      bg,
-		HorizontalFixed: true,
-		Layout:          u.pageLayout(),
-		Children:        sec.build(),
+		AssignTo:   &page,
+		Background: bg,
+		Layout:     u.pageLayout(),
+		Children:   sec.build(),
 	}.Create(NewBuilder(u.pageCom))
 	if err != nil {
 		u.a.Logger.Printf("pagina %q: %v", sec.title, err)

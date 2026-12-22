@@ -348,7 +348,7 @@ func (u *ui) restoreWidgets() []Widget {
 				OnKeyUp:   func(k walk.Key) { updateSel() },
 			},
 			Label{AssignTo: &selInfo, Text: "Nessun elemento scelto.", TextColor: u.th.muted},
-			Label{Text: "Doppio clic su una cartella per aprirla. Le spunte restano anche cambiando cartella.", TextColor: u.th.muted},
+			u.note("Doppio clic su una cartella per aprirla. Le spunte restano anche cambiando cartella."),
 		),
 		u.card("3. Dove ripristinare", nil, true, 0,
 			Composite{Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{

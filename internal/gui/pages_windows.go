@@ -191,7 +191,7 @@ func (u *ui) jobsWidgets() []Widget {
 	w := u.pageTitle("Lavori di backup")
 	return append(w,
 		u.card("", nil, true, 100,
-			Label{Text: "Ogni lavoro salva alcune cartelle con la sua pianificazione e decide quante versioni tenere.", TextColor: u.th.muted},
+			u.note("Ogni lavoro salva alcune cartelle con la sua pianificazione e decide quante versioni tenere."),
 			Label{AssignTo: &p.empty, Visible: false, Text: "Non c'è ancora nessun lavoro: crea il primo con «Nuovo lavoro»."},
 			TableView{
 				AssignTo: &p.tv, Model: p.model, AlternatingRowBG: true, StretchFactor: 100, MinSize: Size{Height: 180},
@@ -422,7 +422,7 @@ func (u *ui) editJob(orig *config.Job) {
 					}},
 
 					section("Esclusioni"),
-					Label{Text: "Uno schema per riga, per esempio *.tmp, node_modules o C:\\Users\\*\\AppData\\Local\\Temp", TextColor: rondoTesto},
+					Label{Text: wrap("Uno schema per riga, per esempio *.tmp, node_modules o C:\\Users\\*\\AppData\\Local\\Temp", 90), TextColor: rondoTesto},
 					TextEdit{AssignTo: &excludes, Text: strings.Join(j.Excludes, "\r\n"), VScroll: true, MinSize: Size{Height: 70}, Font: Font{Family: "Consolas", PointSize: 9}},
 					Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
 						CheckBox{AssignTo: &caches, Text: "Salta le cartelle di cache", Checked: j.ExcludeCaches},
@@ -452,7 +452,7 @@ func (u *ui) editJob(orig *config.Job) {
 
 					section("File aperti"),
 					left(CheckBox{AssignTo: &vss, Text: "Usa le copie shadow di Windows (VSS) per salvare anche i file aperti", Checked: j.UseVSS}),
-					Label{Text: vssNote, TextColor: rondoTesto},
+					Label{Text: wrap(vssNote, 90), TextColor: rondoTesto},
 				},
 			},
 			Composite{
@@ -480,7 +480,7 @@ func (u *ui) editJob(orig *config.Job) {
 // buttonRow mette dei bottoni in fila, allineati a sinistra.
 func buttonRow(bs ...Widget) Widget {
 	return Composite{
-		MaxSize:  Size{Height: 44},
+		MaxSize:  Size{Width: 100000, Height: 44},
 		Layout:   HBox{MarginsZero: true, Spacing: 10},
 		Children: append(bs, HSpacer{}),
 	}
