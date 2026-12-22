@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/tailscale/walk"
-	. "github.com/tailscale/walk/declarative"
-	"github.com/tailscale/win"
 
 	"rondobackup/internal/app"
 	"rondobackup/internal/platform"
@@ -46,7 +44,9 @@ type ui struct {
 	lastSt    app.Status
 
 	ov       overview
-	nav      *walk.ToolBar
+	th       *theme
+	nav      *navBar
+	tabs     *walk.TabWidget
 	pageCom  *walk.Composite
 	sections []*section
 	curSec   *section
@@ -70,6 +70,7 @@ func Run(a *app.App, opt Options) {
 	}
 	u := &ui{a: a, opt: opt, wapp: wapp, icons: map[app.Status]*walk.Icon{}, lastSt: -1}
 	u.loadIcons()
+	u.th = themeByID(a.Store.Get().UIStyle)
 	u.bold, _ = walk.NewFont("Segoe UI", 9, walk.FontBold)
 	u.title, _ = walk.NewFont("Segoe UI", 12, walk.FontBold)
 
@@ -160,145 +161,6 @@ func (u *ui) loadIcons() {
 	u.appIcon = u.icons[app.StatusRunning]
 }
 
-func (u *ui) showWindow() {
-	u.refresh()
-	if !u.shownOnce {
-		u.shownOnce = true
-		_ = u.mw.SetSize(walk.Size{Width: 960, Height: 680})
-		centerOnScreen(u.mw)
-	}
-	u.mw.Show()
-	if win.IsIconic(u.mw.Handle()) {
-		win.ShowWindow(u.mw.Handle(), win.SW_RESTORE)
-	}
-	u.mw.BringToTop()
-	_ = u.mw.Activate()
-}
-
-// section è una sezione della finestra, scelta dal menu a sinistra. La pagina
-// viene creata quando la si apre e distrutta quando si passa a un'altra.
-type section struct {
-	title  string
-	build  func() []Widget
-	action *walk.Action
-	// onClose azzera i riferimenti ai controlli della pagina distrutta.
-	onClose func()
-}
-
-func (u *ui) buildWindow() error {
-	u.sections = []*section{
-		{title: "Panoramica", build: u.overviewWidgets, onClose: func() { u.ov = overview{} }},
-		{title: "Lavori di backup", build: u.webWidgets("Lavori di backup", "jobs", "Crea e modifica i lavori: cartelle, esclusioni, pianificazione e conservazione delle versioni.")},
-		{title: "Ripristino", build: u.webWidgets("Ripristino", "restore", "Scegli una versione, sfoglia i file e ripristinali in una cartella.")},
-		{title: "Unità cifrata", build: u.webWidgets("Unità cifrata", "vault", "Crea, sblocca e gestisci l'unità cifrata sullo Storage Box.")},
-		{title: "Destinazione", build: u.webWidgets("Destinazione", "storage", "Storage Box, chiave SSH e repository.")},
-		{title: "Notifiche email", build: u.webWidgets("Notifiche email", "mail", "Server SMTP e indirizzi per gli avvisi.")},
-		{title: "Impostazioni", build: u.webWidgets("Impostazioni", "settings", "Avvio automatico, manutenzione e aggiornamenti.")},
-		{title: "Registro", build: u.webWidgets("Registro", "log", "Le ultime righe del registro.")},
-	}
-	err := MainWindow{
-		AssignTo: &u.mw,
-		Title:    platform.AppName,
-		Icon:     u.appIcon,
-		Size:     Size{Width: 960, Height: 680},
-		MinSize:  Size{Width: 720, Height: 520},
-		Layout:   HBox{MarginsZero: true, SpacingZero: true},
-		Visible:  false,
-		Children: []Widget{
-			Composite{
-				Layout: VBox{Margins: Margins{Left: 6, Top: 12, Right: 0, Bottom: 6}},
-				Children: []Widget{
-					ToolBar{
-						AssignTo:    &u.nav,
-						Orientation: Vertical,
-						ButtonStyle: ToolBarButtonTextOnly,
-					},
-					VSpacer{},
-				},
-			},
-			Composite{
-				AssignTo: &u.pageCom,
-				Layout:   HBox{MarginsZero: true, SpacingZero: true},
-			},
-		},
-	}.Create()
-	if err != nil {
-		return err
-	}
-	acts := u.nav.Actions()
-	for _, sec := range u.sections {
-		sec := sec
-		act := walk.NewAction()
-		_ = act.SetCheckable(true)
-		_ = act.SetExclusive(true)
-		_ = act.SetText(sec.title)
-		act.Triggered().Attach(func() { u.openSection(sec) })
-		sec.action = act
-		_ = acts.Add(act)
-	}
-	u.openSection(u.sections[0])
-
-	// Chiudere la finestra la nasconde: l'app resta nella tray per i backup pianificati.
-	u.mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
-		if !u.quitting {
-			*canceled = true
-			u.mw.Hide()
-		}
-	})
-	return nil
-}
-
-func (u *ui) openSection(sec *section) {
-	if u.curSec == sec && u.curPage != nil {
-		_ = sec.action.SetChecked(true)
-		return
-	}
-	u.pageCom.SetSuspended(true)
-	defer u.pageCom.SetSuspended(false)
-	if u.curPage != nil {
-		if u.curSec != nil && u.curSec.onClose != nil {
-			u.curSec.onClose()
-		}
-		u.curPage.SetVisible(false)
-		_ = u.curPage.SetParent(nil)
-		u.curPage.Dispose()
-		u.curPage = nil
-	}
-	var page *walk.Composite
-	err := Composite{
-		AssignTo: &page,
-		Layout:   VBox{Margins: Margins{Left: 18, Top: 14, Right: 18, Bottom: 14}, Spacing: 10},
-		Children: sec.build(),
-	}.Create(NewBuilder(u.pageCom))
-	if err != nil {
-		u.a.Logger.Printf("pagina %q: %v", sec.title, err)
-		return
-	}
-	u.curPage, u.curSec = page, sec
-	_ = sec.action.SetChecked(true)
-	u.refresh()
-}
-
-// webWidgets è una pagina segnaposto che apre la stessa schermata nel pannello web.
-func (u *ui) webWidgets(title, tab, desc string) func() []Widget {
-	return func() []Widget {
-		return []Widget{
-			Label{Text: title, Font: Font{Family: "Segoe UI", PointSize: 12, Bold: true}},
-			Label{Text: desc},
-			Label{Text: "Questa schermata sarà presto disponibile qui. Nel frattempo puoi usare il pannello."},
-			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
-				PushButton{Text: "Apri nel pannello…", OnClicked: func() {
-					if u.opt.WebTab != nil {
-						u.opt.WebTab(tab)
-					}
-				}},
-				HSpacer{},
-			}},
-			VSpacer{},
-		}
-	}
-}
-
 func (u *ui) buildTray() error {
 	ni, err := walk.NewNotifyIcon()
 	if err != nil {
@@ -367,22 +229,6 @@ func (u *ui) runAll() {
 			}
 		}
 	}()
-}
-
-// dialogOwner restituisce la finestra principale se visibile; altrimenti nil,
-// così la finestra di dialogo compare al centro dello schermo e sulla barra delle applicazioni.
-func (u *ui) dialogOwner() walk.Form {
-	if u.mw != nil && u.mw.Visible() {
-		return u.mw
-	}
-	return nil
-}
-
-// centerOnScreen mette una finestra al centro dell'area di lavoro principale.
-func centerOnScreen(f walk.Form) {
-	wa := walk.PrimaryMonitor().WorkArea() // in pixel
-	b := f.BoundsPixels()
-	_ = f.SetBoundsPixels(walk.Rectangle{X: wa.X + (wa.Width-b.Width)/2, Y: wa.Y + (wa.Height-b.Height)/3, Width: b.Width, Height: b.Height})
 }
 
 func (u *ui) errorBox(err error) {

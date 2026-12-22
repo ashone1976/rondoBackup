@@ -48,15 +48,15 @@ type overview struct {
 	statusLbl *walk.Label
 	setupLbl  *walk.Label
 
-	updBox *walk.GroupBox
+	updBox *walk.Composite
 	updLbl *walk.Label
 
-	vaultBox  *walk.GroupBox
+	vaultBox  *walk.Composite
 	vaultLbl  *walk.Label
 	vaultBtn  *walk.PushButton
 	vaultOpen *walk.PushButton
 
-	runBox    *walk.GroupBox
+	runBox    *walk.Composite
 	runTitle  *walk.Label
 	runBar    *walk.ProgressBar
 	runDetail *walk.Label
@@ -75,18 +75,20 @@ type overview struct {
 func (u *ui) overviewWidgets() []Widget {
 	o := &u.ov
 	o.model = &jobModel{}
-	box := func(title string, assign **walk.GroupBox, visible bool, children ...Widget) GroupBox {
-		return GroupBox{AssignTo: assign, Title: title, Visible: visible, Layout: VBox{}, Children: children}
-	}
-	return []Widget{
-		Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
-			ImageView{AssignTo: &o.statusImg, MinSize: Size{Width: 32, Height: 32}, MaxSize: Size{Width: 32, Height: 32}, Mode: ImageViewModeZoom},
-			Label{AssignTo: &o.statusLbl, Font: Font{Family: "Segoe UI", PointSize: 12, Bold: true}},
-			HSpacer{},
-		}},
-		Label{AssignTo: &o.setupLbl, Visible: false, TextColor: walk.RGB(0xA0, 0x50, 0x00)},
+	w := u.pageTitle("Panoramica")
+	return append(w,
+		u.card("", nil, true, 0,
+			Composite{Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
+				ImageView{AssignTo: &o.statusImg, MinSize: Size{Width: 32, Height: 32}, MaxSize: Size{Width: 32, Height: 32}, Mode: ImageViewModeShrink},
+				Composite{Layout: VBox{MarginsZero: true, Spacing: 2}, Children: []Widget{
+					Label{AssignTo: &o.statusLbl, Font: Font{Family: "Segoe UI Semibold", PointSize: 12}},
+					Label{AssignTo: &o.setupLbl, Visible: false, TextColor: walk.RGB(0xA0, 0x50, 0x00)},
+				}},
+				HSpacer{},
+			}},
+		),
 
-		box("Aggiornamento disponibile", &o.updBox, false,
+		u.card("Aggiornamento disponibile", &o.updBox, false, 0,
 			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
 				Label{AssignTo: &o.updLbl},
 				HSpacer{},
@@ -94,7 +96,7 @@ func (u *ui) overviewWidgets() []Widget {
 			}},
 		),
 
-		box("Unità cifrata", &o.vaultBox, false,
+		u.card("Unità cifrata", &o.vaultBox, false, 0,
 			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
 				Label{AssignTo: &o.vaultLbl},
 				HSpacer{},
@@ -103,7 +105,7 @@ func (u *ui) overviewWidgets() []Widget {
 			}},
 		),
 
-		box("Operazione in corso", &o.runBox, false,
+		u.card("Operazione in corso", &o.runBox, false, 0,
 			Label{AssignTo: &o.runTitle, Font: Font{Family: "Segoe UI", PointSize: 9, Bold: true}},
 			ProgressBar{AssignTo: &o.runBar, MinValue: 0, MaxValue: 1000},
 			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
@@ -112,18 +114,18 @@ func (u *ui) overviewWidgets() []Widget {
 			}},
 		),
 
-		GroupBox{Title: "Lavori di backup", Layout: VBox{}, StretchFactor: 3, Children: []Widget{
-			Label{AssignTo: &o.emptyLbl, Visible: false, Text: "Nessun lavoro configurato: crealo nella scheda «Lavori di backup»."},
+		u.card("Lavori di backup", nil, true, 100,
+			Label{AssignTo: &o.emptyLbl, Visible: false, Text: "Nessun lavoro configurato: crealo nella sezione «Lavori di backup»."},
 			TableView{
 				AssignTo:         &o.jobs,
 				Model:            o.model,
 				AlternatingRowBG: true,
 				Columns: []TableViewColumn{
-					{Title: "Lavoro", Width: 170},
-					{Title: "Ultimo esito", Width: 130},
-					{Title: "Ultimo backup", Width: 100},
-					{Title: "Prossimo", Width: 110},
-					{Title: "Dati aggiunti", Width: 90},
+					{Title: "Lavoro", Width: 200},
+					{Title: "Ultimo esito", Width: 140},
+					{Title: "Ultimo backup", Width: 110},
+					{Title: "Prossimo", Width: 120},
+					{Title: "Dati aggiunti", Width: 100},
 				},
 				StyleCell: func(s *walk.CellStyle) {
 					if s.Col() != 1 || s.Row() >= len(o.model.rows) {
@@ -146,22 +148,22 @@ func (u *ui) overviewWidgets() []Widget {
 				PushButton{AssignTo: &o.runAll, Text: "Esegui tutti", OnClicked: u.runAll},
 				HSpacer{},
 			}},
-		}},
+		),
 
-		GroupBox{Title: "Repository", Layout: VBox{}, Children: []Widget{
+		u.card("Repository", nil, true, 0,
 			Label{AssignTo: &o.repoLbl},
 			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
 				PushButton{AssignTo: &o.checkBtn, Text: "Verifica integrità ora", OnClicked: func() { u.maintenance("check") }},
 				PushButton{AssignTo: &o.pruneBtn, Text: "Libera spazio ora", OnClicked: func() { u.maintenance("prune") }},
 				HSpacer{},
 			}},
-		}},
-	}
+		),
+	)
 }
 
 func (u *ui) refreshOverview(st app.Status, msg string) {
 	o := &u.ov
-	if o.statusLbl == nil {
+	if o.statusLbl == nil || o.statusLbl.IsDisposed() {
 		return
 	}
 	now := time.Now()
