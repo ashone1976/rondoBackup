@@ -146,6 +146,7 @@ func logoWidget(size int, bg walk.Color) Widget {
 		Layout:  HBox{MarginsZero: true},
 		Children: []Widget{CustomWidget{
 			AssignTo: &cw, InvalidatesOnResize: true, ClearsBackground: true,
+			MinSize: Size{Width: size, Height: size}, MaxSize: Size{Width: size, Height: size},
 			PaintPixels: func(c *walk.Canvas, _ walk.Rectangle) error {
 				b := cw.ClientBoundsPixels()
 				s := b.Width

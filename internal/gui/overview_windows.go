@@ -125,6 +125,7 @@ func (u *ui) overviewWidgets() []Widget {
 			Label{AssignTo: &o.emptyLbl, Visible: false, Text: "Nessun lavoro configurato: crealo nella sezione «Lavori di backup»."},
 			TableView{
 				AssignTo:         &o.jobs,
+				MinSize:          Size{Height: 170},
 				Model:            o.model,
 				AlternatingRowBG: true,
 				Columns: append(badgeColumn(u.th.ident), []TableViewColumn{

@@ -39,6 +39,8 @@ func (u *ui) dialWidget(d *dial) Widget {
 		MaxSize: Size{Width: dialSize96, Height: dialSize96},
 		Layout:  HBox{MarginsZero: true},
 		Children: []Widget{CustomWidget{
+			MinSize:             Size{Width: dialSize96, Height: dialSize96},
+			MaxSize:             Size{Width: dialSize96, Height: dialSize96},
 			AssignTo:            &d.cw,
 			PaintPixels:         d.paint,
 			InvalidatesOnResize: true,

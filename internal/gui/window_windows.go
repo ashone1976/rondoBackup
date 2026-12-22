@@ -25,13 +25,13 @@ type section struct {
 func (u *ui) makeSections() {
 	u.sections = []*section{
 		{title: "Panoramica", glyph: glyphHome, build: u.overviewWidgets, onClose: func() { u.ov = overview{} }},
-		{title: "Lavori di backup", glyph: glyphJobs, build: u.webWidgets("Lavori di backup", "jobs", "Crea e modifica i lavori: cartelle, esclusioni, pianificazione e conservazione delle versioni.")},
-		{title: "Ripristino", glyph: glyphRestore, build: u.webWidgets("Ripristino", "restore", "Scegli una versione, sfoglia i file e ripristinali in una cartella.")},
+		{title: "Lavori di backup", glyph: glyphJobs, build: u.jobsWidgets},
+		{title: "Ripristino", glyph: glyphRestore, build: u.restoreWidgets},
 		{title: "Unità cifrata", glyph: glyphLock, build: u.webWidgets("Unità cifrata", "vault", "Crea, sblocca e gestisci l'unità cifrata sullo Storage Box.")},
 		{title: "Destinazione", glyph: glyphCloud, build: u.webWidgets("Destinazione", "storage", "Storage Box, chiave SSH e repository.")},
 		{title: "Notifiche email", glyph: glyphMail, build: u.webWidgets("Notifiche email", "mail", "Server SMTP e indirizzi per gli avvisi.")},
 		{title: "Impostazioni", glyph: glyphSettings, build: u.webWidgets("Impostazioni", "settings", "Avvio automatico, manutenzione e aggiornamenti.")},
-		{title: "Registro", glyph: glyphLog, build: u.webWidgets("Registro", "log", "Le ultime righe del registro.")},
+		{title: "Registro", glyph: glyphLog, build: u.logWidgets},
 	}
 }
 
@@ -235,21 +235,25 @@ func (u *ui) openSection(sec *section) {
 		if u.curSec != nil && u.curSec.onClose != nil {
 			u.curSec.onClose()
 		}
+		u.pageInit, u.pageRefresh = nil, nil
 		u.curPage.SetVisible(false)
 		_ = u.curPage.SetParent(nil)
 		u.curPage.Dispose()
 		u.curPage = nil
 	}
-	var page *walk.Composite
+	// La pagina sta in un'area scorrevole: se la finestra è più bassa del
+	// contenuto compare la barra di scorrimento, invece di allungare la finestra.
+	var page *walk.ScrollView
 	var bg Brush
 	if u.th.cards {
 		bg = SolidColorBrush{Color: u.th.bg}
 	}
-	err := Composite{
-		AssignTo:   &page,
-		Background: bg,
-		Layout:     u.pageLayout(),
-		Children:   sec.build(),
+	err := ScrollView{
+		AssignTo:        &page,
+		Background:      bg,
+		HorizontalFixed: true,
+		Layout:          u.pageLayout(),
+		Children:        sec.build(),
 	}.Create(NewBuilder(u.pageCom))
 	if err != nil {
 		u.a.Logger.Printf("pagina %q: %v", sec.title, err)
@@ -260,6 +264,9 @@ func (u *ui) openSection(sec *section) {
 		if s == sec && u.nav != nil {
 			u.nav.select_(i)
 		}
+	}
+	if u.pageInit != nil {
+		u.pageInit()
 	}
 	u.refresh()
 }

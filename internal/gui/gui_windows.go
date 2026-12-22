@@ -42,11 +42,14 @@ type ui struct {
 	vaultDlg *walk.Dialog
 	// showAfterDlg: aprire la finestra principale appena si chiude quella del codice.
 	showAfterDlg bool
-	bold         *walk.Font
-	title        *walk.Font
-	quitting     bool
-	shownOnce    bool
-	lastSt       app.Status
+	// pageInit e pageRefresh: caricamento iniziale e aggiornamento della
+	// pagina aperta (nil se la pagina non ne ha bisogno).
+	pageInit, pageRefresh func()
+	bold                  *walk.Font
+	title                 *walk.Font
+	quitting              bool
+	shownOnce             bool
+	lastSt                app.Status
 
 	ov       overview
 	th       *theme
@@ -55,7 +58,7 @@ type ui struct {
 	pageCom  *walk.Composite
 	sections []*section
 	curSec   *section
-	curPage  *walk.Composite
+	curPage  *walk.ScrollView
 
 	trayRunAll, trayCancel, trayUnlock, trayLock, trayStatus *walk.Action
 	vaultDlgOpen                                             bool
@@ -265,4 +268,7 @@ func (u *ui) refresh() {
 		_ = u.trayLock.SetVisible(vs.Configured && (vs.Mounted || vs.Busy != ""))
 	}
 	u.refreshOverview(st, msg)
+	if u.pageRefresh != nil {
+		u.pageRefresh()
+	}
 }
