@@ -20,7 +20,7 @@ type step struct {
 
 func (u *ui) guideSteps() []step {
 	cfg := func() (host, user, fp string, init bool, jobs int, smtp bool) {
-		c := u.a.Store.Get()
+		c := u.a.Config()
 		return c.Storage.Host, c.Storage.User, c.Storage.HostKeyFingerprint, c.Storage.Initialized, len(c.Jobs), c.SMTP.Enabled
 	}
 	return []step{
@@ -55,7 +55,7 @@ func (u *ui) guideSteps() []step {
 			done: func() bool { return u.a.VaultStatus().Configured }},
 		{title: "Avvia RondoBackup con Windows", section: "Impostazioni",
 			body: "Senza avvio automatico i backup pianificati non partono. Come amministratore salva anche i file aperti.",
-			done: func() bool { return u.a.Store.Get().Autostart }},
+			done: func() bool { return u.a.Config().Autostart }},
 		{title: "Prova un ripristino", section: "Ripristino", optional: true,
 			body: "Ripristina un file in una cartella di prova e aprilo. È l'unico modo per essere sicuri che il backup funzioni."},
 	}

@@ -3,7 +3,6 @@ package tray
 
 import (
 	"embed"
-	"path/filepath"
 	"runtime"
 	"sync"
 
@@ -53,6 +52,13 @@ func onReady(a *app.App, openPanel, openVault func()) {
 	mLog := systray.AddMenuItem("Apri cartella registro", "")
 	mQuit := systray.AddMenuItem("Esci", "Chiudi RondoBackup (i backup pianificati non verranno eseguiti)")
 
+	show := func(m *systray.MenuItem, on bool) {
+		if on {
+			m.Show()
+		} else {
+			m.Hide()
+		}
+	}
 	var mu sync.Mutex
 	last := app.Status(-1)
 	update := func(s app.Status, msg string) {
@@ -70,6 +76,10 @@ func onReady(a *app.App, openPanel, openVault func()) {
 		}
 		systray.SetTooltip(platform.AppName + " – " + msg)
 		mStatus.SetTitle(msg)
+		for _, m := range []*systray.MenuItem{mRunAll, mCancel} {
+			show(m, a.View() != app.ViewLocked)
+		}
+		show(mLog, a.LogDir() != "")
 		vs := a.VaultStatus()
 		switch {
 		case !vs.Configured:
@@ -92,15 +102,7 @@ func onReady(a *app.App, openPanel, openVault func()) {
 			case <-mOpen.ClickedCh:
 				openPanel()
 			case <-mRunAll.ClickedCh:
-				go func() {
-					for _, j := range a.Store.Get().Jobs {
-						if j.Enabled {
-							if err := a.RunJob(j.ID); err != nil {
-								a.Logger.Printf("esecuzione da tray %q: %v", j.Name, err)
-							}
-						}
-					}
-				}()
+				go a.RunAll()
 			case <-mCancel.ClickedCh:
 				a.Cancel()
 			case <-mUnlock.ClickedCh:
@@ -108,13 +110,14 @@ func onReady(a *app.App, openPanel, openVault func()) {
 			case <-mLock.ClickedCh:
 				go a.VaultLock()
 			case <-mLog.ClickedCh:
-				_ = platform.OpenFolder(filepath.Dir(a.LogPath()))
+				if dir := a.LogDir(); dir != "" {
+					_ = platform.OpenFolder(dir)
+				}
 			case <-mQuit.ClickedCh:
-				a.Cancel()
 				mQuit.Disable()
 				go func() {
 					// Prima di uscire carica le modifiche e smonta l'unità cifrata.
-					_ = a.VaultLock()
+					a.Shutdown()
 					systray.Quit()
 				}()
 			}

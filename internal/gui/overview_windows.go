@@ -104,7 +104,8 @@ func (u *ui) overviewWidgets() []Widget {
 		),
 
 		u.card("Unità cifrata", &o.vaultBox, false, 0,
-			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
+			// Altezza fissa: il bottone compare e scompare senza essere tagliato.
+			Composite{MinSize: Size{Height: 40}, Layout: HBox{MarginsZero: true}, Children: []Widget{
 				Label{AssignTo: &o.vaultLbl},
 				HSpacer{},
 				PushButton{AssignTo: &o.vaultOpen, Text: "Apri", OnClicked: u.openVaultDrive},
@@ -273,7 +274,7 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 		_ = o.runDetail.SetText(detail)
 	}
 
-	cfg := u.a.Store.Get()
+	cfg := u.a.Config()
 	rows := make([]jobRow, 0, len(cfg.Jobs))
 	var codes, names []string
 	var lastOK, nextT time.Time
@@ -413,7 +414,7 @@ func (u *ui) runSelected() {
 	id := u.ov.model.rows[i].id
 	go func() {
 		if err := u.a.RunJob(id); err != nil {
-			u.a.Logger.Printf("esecuzione manuale %s: %v", id, err)
+			u.a.Logf("esecuzione manuale %s: %v", id, err)
 		}
 	}()
 	u.refreshButtons()

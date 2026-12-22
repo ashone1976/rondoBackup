@@ -5,8 +5,6 @@ package gui
 import (
 	"crypto/rand"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/tailscale/walk"
@@ -26,12 +24,12 @@ func (u *ui) logWidgets() []Widget {
 		if te == nil || te.IsDisposed() {
 			return
 		}
-		data, err := os.ReadFile(u.a.LogPath())
+		data, err := u.a.LogText()
 		text := ""
 		if err != nil {
 			text = "Il registro non è ancora disponibile: " + err.Error()
 		} else {
-			lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			lines := strings.Split(strings.TrimRight(data, "\n"), "\n")
 			if len(lines) > 400 {
 				lines = lines[len(lines)-400:]
 			}
@@ -43,11 +41,15 @@ func (u *ui) logWidgets() []Widget {
 		te.SendMessage(win.EM_SCROLLCARET, 0, 0)
 	}
 	refreshBtn, _ := u.button("Aggiorna", true, load)
-	folderBtn, _ := u.button("Apri la cartella del registro", false, func() {
-		if err := platform.OpenFolder(filepath.Dir(u.a.LogPath())); err != nil {
-			u.errorBox(err)
-		}
-	})
+	buttons := []Widget{refreshBtn}
+	if dir := u.a.LogDir(); dir != "" {
+		folderBtn, _ := u.button("Apri la cartella del registro", false, func() {
+			if err := platform.OpenFolder(dir); err != nil {
+				u.errorBox(err)
+			}
+		})
+		buttons = append(buttons, folderBtn)
+	}
 	u.pageInit = load
 	w := u.pageTitle("Registro")
 	return append(w,
@@ -57,7 +59,7 @@ func (u *ui) logWidgets() []Widget {
 				AssignTo: &te, ReadOnly: true, VScroll: true, HScroll: true, StretchFactor: 100,
 				Font: Font{Family: "Consolas", PointSize: 9},
 			},
-			buttonRow(refreshBtn, folderBtn),
+			buttonRow(buttons...),
 		),
 	)
 }
@@ -119,7 +121,7 @@ func (u *ui) jobsWidgets() []Widget {
 		if p.tv == nil || p.tv.IsDisposed() {
 			return
 		}
-		cfg := u.a.Store.Get()
+		cfg := u.a.Config()
 		state, _ := u.a.State()
 		p.jobs = cfg.Jobs
 		rows := make([]jobRow, 0, len(cfg.Jobs))
@@ -171,7 +173,7 @@ func (u *ui) jobsWidgets() []Widget {
 		if walk.MsgBox(u.mw, platform.AppName, "Eliminare il lavoro «"+j.Name+"»?\n\nLe versioni già salvate restano nel repository e si possono ancora ripristinare.", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != win.IDYES {
 			return
 		}
-		err := u.a.Store.Update(func(c *config.Config) error {
+		err := u.a.UpdateConfig(func(c *config.Config) error {
 			for i := range c.Jobs {
 				if c.Jobs[i].ID == j.ID {
 					c.Jobs = append(c.Jobs[:i], c.Jobs[i+1:]...)
@@ -226,7 +228,7 @@ func (u *ui) runJob(id string) {
 	}
 	go func() {
 		if err := u.a.RunJob(id); err != nil {
-			u.a.Logger.Printf("esecuzione manuale %s: %v", id, err)
+			u.a.Logf("esecuzione manuale %s: %v", id, err)
 		}
 	}()
 }
@@ -369,7 +371,7 @@ func (u *ui) editJob(orig *config.Job) {
 			_ = errLbl.SetText(err.Error())
 			return
 		}
-		err := u.a.Store.Update(func(c *config.Config) error {
+		err := u.a.UpdateConfig(func(c *config.Config) error {
 			for i := range c.Jobs {
 				if c.Jobs[i].ID == nj.ID {
 					c.Jobs[i] = nj
@@ -473,7 +475,7 @@ func (u *ui) editJob(orig *config.Job) {
 	}
 	updateMode()
 	name.SetFocus()
-	dlg.Run()
+	u.runDialog(dlg)
 	u.refresh()
 }
 

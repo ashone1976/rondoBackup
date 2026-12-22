@@ -7,6 +7,7 @@ import (
 	. "github.com/tailscale/walk/declarative"
 	"github.com/tailscale/win"
 
+	"rondobackup/internal/app"
 	"rondobackup/internal/config"
 	"rondobackup/internal/platform"
 )
@@ -219,15 +220,22 @@ func (u *ui) footer() Widget {
 
 // switchTheme salva lo stile scelto e ricrea la finestra.
 func (u *ui) switchTheme(t *theme) {
-	_ = u.a.Store.Update(func(c *config.Config) error { c.UIStyle = t.id; return nil })
+	_ = u.a.UpdateConfig(func(c *config.Config) error { c.UIStyle = t.id; return nil })
+	u.rebuildWindow(t)
+}
+
+// rebuildWindow ricrea la finestra da zero, visibile solo se lo era prima.
+func (u *ui) rebuildWindow(t *theme) {
 	old := u.mw
+	visible := old.Visible()
 	bounds := old.BoundsPixels()
 	if u.curSec != nil && u.curSec.onClose != nil {
 		u.curSec.onClose()
 	}
+	u.pageInit, u.pageRefresh = nil, nil
 	u.th = t
 	if err := u.buildWindow(); err != nil {
-		u.a.Logger.Printf("cambio stile: %v", err)
+		u.a.Logf("finestra: %v", err)
 		u.mw = old
 		return
 	}
@@ -237,8 +245,10 @@ func (u *ui) switchTheme(t *theme) {
 	_ = u.mw.SetBoundsPixels(bounds)
 	u.lastSt = -1
 	u.refresh()
-	u.mw.Show()
-	_ = u.mw.Activate()
+	if visible {
+		u.mw.Show()
+		_ = u.mw.Activate()
+	}
 }
 
 func (u *ui) openSection(sec *section) {
@@ -273,7 +283,7 @@ func (u *ui) openSection(sec *section) {
 		Children:   sec.build(),
 	}.Create(NewBuilder(u.pageCom))
 	if err != nil {
-		u.a.Logger.Printf("pagina %q: %v", sec.title, err)
+		u.a.Logf("pagina %q: %v", sec.title, err)
 		return
 	}
 	u.curPage, u.curSec = page, sec
@@ -291,12 +301,14 @@ func (u *ui) openSection(sec *section) {
 // webWidgets è una pagina segnaposto che apre la stessa schermata nel pannello web.
 func (u *ui) showWindow() {
 	if u.vaultDlg != nil {
-		// Con la finestra del codice aperta la finestra principale non si
-		// dispone bene: prima si chiude il codice, poi si apre il resto.
-		u.showAfterDlg = true
+		// La finestra principale si apre da sola dopo il codice.
 		win.ShowWindow(u.vaultDlg.Handle(), win.SW_SHOWNORMAL)
 		u.vaultDlg.BringToTop()
 		win.SetForegroundWindow(u.vaultDlg.Handle())
+		return
+	}
+	if u.a.View() == app.ViewLocked {
+		u.askVaultCode()
 		return
 	}
 	u.refresh()

@@ -51,7 +51,7 @@ func (a *App) CheckUpdate() error {
 	a.updRel = rel
 	a.mu.Unlock()
 	if isNew {
-		a.Logger.Printf("aggiornamento disponibile: %s", rel.Version)
+		a.logger.Printf("aggiornamento disponibile: %s", rel.Version)
 		_ = platform.Notify("Aggiornamento disponibile", "RondoBackup "+rel.Version+": installalo da Impostazioni nel pannello.")
 		a.changed()
 	}
@@ -68,7 +68,7 @@ func (a *App) UpdateLoop(stop <-chan struct{}) {
 			return
 		case <-t.C:
 			if err := a.CheckUpdate(); err != nil {
-				a.Logger.Printf("controllo aggiornamenti: %v", err)
+				a.logger.Printf("controllo aggiornamenti: %v", err)
 			}
 			t.Reset(12 * time.Hour)
 		}
@@ -95,7 +95,7 @@ func (a *App) InstallUpdate() error {
 		a.updBusy = false
 		a.mu.Unlock()
 	}()
-	if a.Busy() {
+	if a.busy() {
 		return ErrBusy
 	}
 	exe, err := os.Executable()
@@ -105,21 +105,21 @@ func (a *App) InstallUpdate() error {
 	installDir := filepath.Dir(exe)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	a.Logger.Printf("download aggiornamento %s", rel.Version)
+	a.logger.Printf("download aggiornamento %s", rel.Version)
 	newDir, err := update.Download(ctx, rel, filepath.Join(filepath.Dir(platform.CacheDir()), "update"))
 	if err != nil {
 		a.setUpdErr(err)
 		return err
 	}
-	a.Logger.Printf("firma e hash di %s verificati", rel.Version)
-	if err := a.VaultLock(); err != nil {
-		a.Logger.Printf("aggiornamento: %v", err)
+	a.logger.Printf("firma e hash di %s verificati", rel.Version)
+	if err := a.vaultLock(); err != nil {
+		a.logger.Printf("aggiornamento: %v", err)
 	}
 	if err := update.Apply(newDir, installDir); err != nil {
 		a.setUpdErr(err)
 		return err
 	}
-	a.Logger.Printf("aggiornato a %s, riavvio", rel.Version)
+	a.logger.Printf("aggiornato a %s, riavvio", rel.Version)
 	cmd := exec.Command(exe, "--replace")
 	if err := cmd.Start(); err != nil {
 		return err
@@ -134,5 +134,5 @@ func (a *App) setUpdErr(err error) {
 	a.mu.Lock()
 	a.updErr = err.Error()
 	a.mu.Unlock()
-	a.Logger.Printf("aggiornamento: %v", err)
+	a.logger.Printf("aggiornamento: %v", err)
 }

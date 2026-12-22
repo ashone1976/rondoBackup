@@ -14,7 +14,8 @@ Obiettivo: nessuno tranne il proprietario del kit di recupero può leggere i bac
 - Contenuti cifrati con **XSalsa20-Poly1305** (autenticato) a blocchi da 64 KiB; nomi di file e cartelle cifrati con **EME/AES-256**. Sul server non compare nulla in chiaro, nemmeno la struttura delle cartelle.
 - La chiave della cartella è **casuale a 2×256 bit**, non derivata dal codice: chi copia i file dal server non ha un codice da indovinare.
 - Sul PC la chiave è salvata cifrata con **AES-256-GCM** usando una chiave derivata dal codice con **Argon2id** (128 MiB, 4 passaggi), e poi ancora con **DPAPI**. Il codice non viene mai salvato.
-- Codice errato: l'autenticazione GCM fallisce e l'unità non si monta. Dopo 3 errori lo sblocco viene disabilitato per 30 s, poi 1, 2, 4... fino a 16 minuti; il contatore sopravvive al riavvio dell'app.
+- Codice errato: l'autenticazione GCM fallisce, l'unità non si monta e l'app non mostra i dati veri. Dopo 3 errori la verifica rallenta, fino a 20 s per tentativo; il contatore sopravvive al riavvio dell'app.
+- Limite: il codice protegge l'app e la chiave dell'unità, non i file di RondoBackup sul disco. `config.json` (nomi dei lavori, cartelle, indirizzo del server) e il registro restano leggibili da chi usa lo stesso account di Windows, che può anche decifrare la password del repository protetta con DPAPI.
 - La chiave passa a rclone solo tramite variabili d'ambiente del processo figlio (nessun file di configurazione su disco).
 - Il **kit di recupero dell'unità** (mostrato solo inserendo il codice) contiene le due chiavi e i comandi rclone per riaprire i file da qualsiasi PC, anche senza RondoBackup.
 - Limite: mentre l'unità è sbloccata, i file aperti di recente stanno in chiaro nella cache locale (`%LOCALAPPDATA%\RondoBackup\vault-cache`), che viene cancellata alla chiusura. Se il PC si spegne di colpo la cache resta fino al successivo sblocco e blocco. Per proteggere anche questo caso attivare BitLocker sul disco del PC.

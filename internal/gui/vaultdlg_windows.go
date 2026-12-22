@@ -14,8 +14,9 @@ import (
 	"rondobackup/internal/platform"
 )
 
-// askVaultCode chiede il codice e sblocca l'unità cifrata. Con un codice errato
-// l'app continua a funzionare, ma l'unità resta chiusa.
+// askVaultCode chiede il codice che apre RondoBackup e l'unità cifrata, poi
+// mostra la finestra principale. Qualunque codice la apre: cosa si vede lo
+// decide app.View.
 func (u *ui) askVaultCode() {
 	vs := u.a.VaultStatus()
 	if !vs.Configured || vs.Mounted || vs.Busy != "" || u.vaultDlgOpen {
@@ -100,7 +101,7 @@ func (u *ui) askVaultCode() {
 		AssignTo:      &dlg,
 		DefaultButton: &enterBtn,
 		CancelButton:  &escBtn,
-		Title:         platform.AppName + " – Unità cifrata",
+		Title:         platform.AppName + " – Sblocco",
 		Icon:          u.logoIcon,
 		Background:    SolidColorBrush{Color: rondoVerde},
 		Font:          Font{Family: fontBody, PointSize: 10},
@@ -115,8 +116,8 @@ func (u *ui) askVaultCode() {
 						Label{Text: "Rondo Backup", Font: Font{Family: fontBody, PointSize: 13, Bold: true}, TextColor: rondoNotte},
 						HSpacer{},
 					}},
-					Label{Text: "Apri la tua unità.", Font: Font{Family: fontHeavy, PointSize: 28}, TextColor: rondoNotte},
-					Label{Text: "Inserisci il codice di sblocco per aprire l'unità cifrata (" + drive + ").\nSenza codice i backup continuano, ma l'unità resta chiusa.", Font: Font{Family: fontBody, PointSize: 11}, TextColor: rondoNotte},
+					Label{Text: "Inserisci il codice.", Font: Font{Family: fontHeavy, PointSize: 28}, TextColor: rondoNotte},
+					Label{Text: "Serve per aprire RondoBackup e l'unità " + drive + "\nSenza codice i backup continuano in sottofondo.", Font: Font{Family: fontBody, PointSize: 11}, TextColor: rondoNotte},
 					Label{Text: "Codice di sblocco", Font: Font{Family: fontBody, PointSize: 10, Bold: true}, TextColor: rondoNotte},
 					LineEdit{
 						AssignTo: &code, PasswordMode: true,
@@ -138,7 +139,7 @@ func (u *ui) askVaultCode() {
 		},
 	}.Create(u.dialogOwner())
 	if err != nil {
-		u.a.Logger.Printf("finestra del codice: %v", err)
+		u.a.Logf("finestra del codice: %v", err)
 		return
 	}
 	// Visible: false non basta mentre la finestra non è ancora mostrata.
@@ -153,11 +154,10 @@ func (u *ui) askVaultCode() {
 	defer func() { u.vaultDlg = nil }()
 	dlg.Run()
 	u.vaultDlg = nil
-	_ = unlocked
 	u.refresh()
-	if u.showAfterDlg {
-		u.showAfterDlg = false
-		u.showWindow()
+	if unlocked {
+		// Dopo la ricostruzione avviata da refresh.
+		u.wapp.Synchronize(u.showWindow)
 	}
 }
 

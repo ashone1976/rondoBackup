@@ -58,7 +58,7 @@ func Start(a *app.App) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	errLog = a.Logger.Printf
+	errLog = a.Logf
 	s := &Server{App: a, token: base64.RawURLEncoding.EncodeToString(b), ln: ln, addr: ln.Addr().String()}
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
@@ -217,7 +217,7 @@ type jobView struct {
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	a := s.App
-	cfg := a.Store.Get()
+	cfg := a.Config()
 	st, run := a.State()
 	var jobs []jobView
 	for _, j := range cfg.Jobs {
@@ -242,10 +242,6 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if err := a.Ready(); err != nil {
 		ready = err.Error()
 	}
-	pub := ""
-	if data, err := os.ReadFile(a.KeyFile + ".pub"); err == nil {
-		pub = strings.TrimSpace(string(data))
-	}
 	overall, msg := a.OverallStatus()
 	writeJSON(w, map[string]any{
 		"hostname":          a.Hostname,
@@ -262,11 +258,11 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"elevated":          platform.IsElevated(),
 		"restic":            platform.FindRestic(),
 		"ssh":               platform.FindSSH(),
-		"public_key":        pub,
+		"public_key":        a.ExistingPublicKey(),
 		"overall":           overall,
 		"overall_msg":       msg,
-		"log_path":          a.LogPath(),
-		"data_dir":          a.DataDir,
+		"log_path":          a.LogDir(),
+		"data_dir":          a.DataDir(),
 		"vault":             a.VaultStatus(),
 		"update":            a.UpdateStatus(),
 		"vault_config":      map[string]string{"path": cfg.Vault.Path, "drive": cfg.Vault.Drive, "cache_max_size": cfg.Vault.CacheMaxSize},
@@ -414,7 +410,7 @@ func (s *Server) saveJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	err := s.App.Store.Update(func(c *config.Config) error {
+	err := s.App.UpdateConfig(func(c *config.Config) error {
 		for i := range c.Jobs {
 			if c.Jobs[i].ID == j.ID {
 				c.Jobs[i] = j
@@ -446,7 +442,7 @@ func cleanList(in []string) []string {
 
 func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.App.Store.Update(func(c *config.Config) error {
+	err := s.App.UpdateConfig(func(c *config.Config) error {
 		for i := range c.Jobs {
 			if c.Jobs[i].ID == id {
 				c.Jobs = append(c.Jobs[:i], c.Jobs[i+1:]...)
@@ -474,7 +470,7 @@ func (s *Server) runJob(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() {
 		if err := s.App.RunJob(id); err != nil {
-			s.App.Logger.Printf("esecuzione manuale %s: %v", id, err)
+			s.App.Logf("esecuzione manuale %s: %v", id, err)
 		}
 	}()
 	ok(w)
@@ -502,12 +498,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request) {
 // ---- ripristino ----
 
 func (s *Server) snapshots(w http.ResponseWriter, r *http.Request) {
-	rs, err := s.App.Restic()
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	snaps, err := rs.Snapshots(r.Context(), r.URL.Query().Get("job"))
+	snaps, err := s.App.Snapshots(r.Context(), r.URL.Query().Get("job"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -517,17 +508,12 @@ func (s *Server) snapshots(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ls(w http.ResponseWriter, r *http.Request) {
-	rs, err := s.App.Restic()
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
 	snap := r.URL.Query().Get("snap")
 	if !isHex(snap) {
 		writeErr(w, errors.New("snapshot non valido"))
 		return
 	}
-	nodes, err := rs.List(r.Context(), snap, r.URL.Query().Get("dir"))
+	nodes, err := s.App.ListFiles(r.Context(), snap, r.URL.Query().Get("dir"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -577,9 +563,9 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() {
 		if err := s.App.Restore(in.Snapshot, in.Target, cleanList(in.Includes)); err != nil {
-			s.App.Logger.Printf("ripristino fallito: %v", err)
+			s.App.Logf("ripristino fallito: %v", err)
 		} else {
-			s.App.Logger.Printf("ripristino completato in %s", in.Target)
+			s.App.Logf("ripristino completato in %s", in.Target)
 		}
 	}()
 	ok(w)
@@ -653,7 +639,7 @@ func (s *Server) saveSMTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.To = cleanList(in.To)
-	err := s.App.Store.Update(func(c *config.Config) error {
+	err := s.App.UpdateConfig(func(c *config.Config) error {
 		enc := c.SMTP.PasswordEnc
 		if in.Password != "" {
 			var err error
@@ -697,24 +683,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("valori di manutenzione non validi"))
 		return
 	}
-	cur := s.App.Store.Get()
-	admin := in.Autostart && in.AutostartAdmin
-	if admin != (cur.Autostart && cur.AutostartAdmin) {
-		if err := platform.SetAdminTask(admin); err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
-	if err := platform.SetAutostart(in.Autostart && !admin); err != nil {
-		writeErr(w, err)
-		return
-	}
-	err := s.App.Store.Update(func(c *config.Config) error {
-		c.Autostart = in.Autostart
-		c.AutostartAdmin = in.AutostartAdmin
-		c.Maintenance = m
-		return nil
-	})
+	err := s.App.SaveStartup(in.Autostart, in.AutostartAdmin, m)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -723,12 +692,12 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logTail(w http.ResponseWriter, r *http.Request) {
-	data, err := os.ReadFile(s.App.LogPath())
+	data, err := s.App.LogText()
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	lines := strings.Split(string(data), "\n")
+	lines := strings.Split(data, "\n")
 	if len(lines) > 400 {
 		lines = lines[len(lines)-400:]
 	}
@@ -744,9 +713,13 @@ func (s *Server) openFolder(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	dir := s.App.DataDir
+	dir := s.App.DataDir()
 	if in.Which == "logs" {
-		dir = filepath.Dir(s.App.LogPath())
+		dir = s.App.LogDir()
+	}
+	if dir == "" {
+		writeErr(w, errors.New("cartella non disponibile"))
+		return
 	}
 	if err := platform.OpenFolder(dir); err != nil {
 		writeErr(w, err)
@@ -906,7 +879,7 @@ func (s *Server) updateInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() {
 		if err := s.App.InstallUpdate(); err != nil {
-			s.App.Logger.Printf("installazione aggiornamento: %v", err)
+			s.App.Logf("installazione aggiornamento: %v", err)
 		}
 	}()
 	ok(w)
