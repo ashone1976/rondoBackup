@@ -2,11 +2,14 @@ RONDOBACKUP - INSTALLAZIONE
 ===========================
 
 1. Estrai lo zip in una cartella qualsiasi.
-2. Tasto destro su "installa.ps1" > "Esegui con PowerShell".
-   (In alternativa avvia direttamente RondoBackup.exe: restic.exe deve stare nella stessa cartella.)
-3. Si apre il pannello nel browser e compare lo scudo nella barra delle applicazioni.
-4. Segui la pagina "Destinazione" (4 passi), poi crea un lavoro in "Lavori di backup".
+2. Doppio clic su "installa.cmd" (oppure usa RondoBackup-Setup.exe dalla pagina della release).
+   Se Windows mostra "Windows ha protetto il PC", premi "Ulteriori informazioni" e poi "Esegui comunque".
+3. RondoBackup si avvia: compare la sua icona nella barra delle applicazioni,
+   vicino all'orologio, e si apre la finestra con la Guida.
+4. Segui la Guida passo per passo: destinazione, repository, primo lavoro di backup.
 5. STAMPA IL KIT DI RECUPERO quando richiesto e conservalo lontano dal PC.
+
+Per disinstallare: doppio clic su "disinstalla.cmd".
 
 Requisiti: Windows 10/11 64 bit con "Client OpenSSH" (già presente di serie).
 Per l'unità cifrata (R:) serve anche WinFsp: https://winfsp.dev/rel/ (installazione una tantum).

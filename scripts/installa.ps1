@@ -1,5 +1,5 @@
 # Installa o aggiorna RondoBackup per l'utente corrente (nessun privilegio richiesto).
-# Uso: tasto destro > "Esegui con PowerShell", oppure:
+# Uso: doppio clic su installa.cmd, oppure:
 #   powershell -ExecutionPolicy Bypass -File .\installa.ps1 [-Silenzioso]
 param([switch]$Silenzioso)
 $ErrorActionPreference = 'Stop'
@@ -64,13 +64,19 @@ Set-ItemProperty $u DisplayVersion $version
 Set-ItemProperty $u Publisher 'Rondo'
 Set-ItemProperty $u DisplayIcon $exe
 Set-ItemProperty $u InstallLocation $dst
-Set-ItemProperty $u UninstallString "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$dst\disinstalla.ps1`""
+$unexe = Join-Path $dst 'Disinstalla RondoBackup.exe'
+if (Test-Path $unexe) {
+    # Installata con il setup: si tiene il suo programma di disinstallazione.
+    Set-ItemProperty $u UninstallString "`"$unexe`""
+} else {
+    Set-ItemProperty $u UninstallString "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$dst\disinstalla.ps1`""
+}
 Set-ItemProperty $u NoModify 1 -Type DWord
 Set-ItemProperty $u NoRepair 1 -Type DWord
 
 Write-Host "RondoBackup $version installato in $dst" -ForegroundColor Green
 Start-Process $exe
 if (-not $Silenzioso) {
-    Write-Host "Il pannello si apre nel browser; l'icona dello scudo è nella barra delle applicazioni."
+    Write-Host "RondoBackup si apre; la sua icona è nella barra delle applicazioni, vicino all'orologio."
     Read-Host "Premi Invio per chiudere"
 }

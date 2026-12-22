@@ -48,6 +48,7 @@ type ui struct {
 	bold                  *walk.Font
 	title                 *walk.Font
 	quitting              bool
+	trayHintShown         bool
 	shownOnce             bool
 	lastSt                app.Status
 

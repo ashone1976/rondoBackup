@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: sudo apt-get install -y zip
+      - run: sudo apt-get install -y zip nsis
       - run: VERSION="${GITHUB_REF_NAME}" scripts/build-windows.sh
         if: startsWith(github.ref, 'refs/tags/v')
       - run: scripts/build-windows.sh
@@ -39,14 +39,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: RondoBackup-windows
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.exe
       - name: Firma della release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           RONDO_SIGNING_KEY: ${{ secrets.RONDO_SIGNING_KEY }}
         run: |
           if [ -z "$RONDO_SIGNING_KEY" ]; then echo "::error::manca il secret RONDO_SIGNING_KEY"; exit 1; fi
-          cd dist && sha256sum *.zip > SHA256SUMS && cd ..
+          cd dist && sha256sum *.zip *.exe > SHA256SUMS && cd ..
           go run ./cmd/signsums dist/SHA256SUMS
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -54,7 +56,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sig --clobber
+            gh release upload "${GITHUB_REF_NAME}" dist/*.zip dist/*.exe dist/SHA256SUMS dist/SHA256SUMS.sig --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sig --title "RondoBackup ${GITHUB_REF_NAME}" --generate-notes
+            gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/*.exe dist/SHA256SUMS dist/SHA256SUMS.sig --title "RondoBackup ${GITHUB_REF_NAME}" --generate-notes
           fi
