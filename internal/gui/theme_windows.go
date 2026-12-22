@@ -79,6 +79,7 @@ const (
 	glyphMail     = '\uE715'
 	glyphSettings = '\uE713'
 	glyphLog      = '\uE8A5'
+	glyphHelp     = '\uE897'
 )
 
 // card raccoglie dei controlli sotto un titolo: riquadro bianco negli stili
@@ -97,7 +98,7 @@ func (u *ui) card(title string, assign **walk.Composite, visible bool, stretch i
 	if u.th.ident {
 		all := []Widget{}
 		if title != "" {
-			all = append(all, Label{Text: title, Font: Font{Family: fontBody, PointSize: 14, Bold: true}, TextColor: u.th.text})
+			all = append(all, u.titled(Label{Text: title, Font: Font{Family: fontBody, PointSize: 14, Bold: true}, TextColor: u.th.text}, title))
 		}
 		all = append(all, children...)
 		return Composite{
@@ -108,7 +109,7 @@ func (u *ui) card(title string, assign **walk.Composite, visible bool, stretch i
 	}
 	all := []Widget{}
 	if title != "" {
-		all = append(all, Label{Text: title, Font: Font{Family: "Segoe UI Semibold", PointSize: 10}, TextColor: u.th.text})
+		all = append(all, u.titled(Label{Text: title, Font: Font{Family: "Segoe UI Semibold", PointSize: 10}, TextColor: u.th.text}, title))
 	}
 	all = append(all, children...)
 	return Composite{
@@ -125,9 +126,9 @@ func (u *ui) pageTitle(text string) []Widget {
 		return nil
 	}
 	if u.th.ident {
-		return []Widget{Label{Text: text, Font: Font{Family: fontHeavy, PointSize: 24}, TextColor: u.th.text, MinSize: Size{Height: 48}}}
+		return []Widget{u.titled(Label{Text: text, Font: Font{Family: fontHeavy, PointSize: 24}, TextColor: u.th.text, MinSize: Size{Height: 48}}, text)}
 	}
-	return []Widget{Label{Text: text, Font: Font{Family: "Segoe UI Semibold", PointSize: 18}, TextColor: u.th.text, MinSize: Size{Height: 40}}}
+	return []Widget{u.titled(Label{Text: text, Font: Font{Family: "Segoe UI Semibold", PointSize: 18}, TextColor: u.th.text, MinSize: Size{Height: 40}}, text)}
 }
 
 // navBar è il menu disegnato a mano: verticale (stile moderno) o orizzontale

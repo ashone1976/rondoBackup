@@ -65,19 +65,23 @@ func (p *pill) setEnabled(on bool) {
 func (p *pill) paint(c *walk.Canvas, _ walk.Rectangle) error {
 	b := p.cw.ClientBoundsPixels()
 	g := newAA(b.Width, b.Height, p.surface)
-	w, h := float64(b.Width), float64(b.Height)
+	// Se Windows dà al controllo più altezza del previsto, la pillola resta
+	// della sua altezza, centrata.
+	h := float64(min(b.Height, walk.IntFrom96DPI(p.height, c.DPI())))
+	y := (float64(b.Height) - h) / 2
+	w := float64(b.Width)
 	fg := p.fg
 	if p.outlined {
 		if !p.enabled {
 			fg = walk.RGB(0xA9, 0xB6, 0xC6)
 		}
-		g.roundRectOutline(fg, p.surface, 0.5, 0.5, w-1, h-1, h/2, float64(walk.IntFrom96DPI(2, c.DPI())))
+		g.roundRectOutline(fg, p.surface, 0.5, y+0.5, w-1, h-1, h/2, float64(walk.IntFrom96DPI(2, c.DPI())))
 	} else {
 		bg := p.bg
 		if !p.enabled {
 			bg = walk.RGB(0xA9, 0xB6, 0xC6)
 		}
-		g.roundRect(bg, 0, 0, w, h, h/2)
+		g.roundRect(bg, 0, y, w, h, h/2)
 	}
 	g.blit(c, 0, 0)
 	_ = c.DrawTextPixels(p.text, p.font, fg, walk.Rectangle{Width: b.Width, Height: b.Height}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)

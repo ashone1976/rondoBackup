@@ -32,6 +32,7 @@ func (u *ui) makeSections() {
 		{title: "Notifiche email", glyph: glyphMail, build: u.mailWidgets},
 		{title: "Impostazioni", glyph: glyphSettings, build: u.settingsWidgets},
 		{title: "Registro", glyph: glyphLog, build: u.logWidgets},
+		{title: "Guida", glyph: glyphHelp, build: u.guideWidgets},
 	}
 }
 
@@ -131,7 +132,12 @@ func (u *ui) buildWindow() error {
 	if u.nav == nil || u.th.nav == "tabs" {
 		u.nav = nil
 	} else {
-		u.openSection(u.sections[0])
+		first := u.sections[0]
+		if !u.setupDone() {
+			// Al primo avvio, finché mancano passi indispensabili, si apre la guida.
+			first = u.sections[len(u.sections)-1]
+		}
+		u.openSection(first)
 	}
 	// Chiudere la finestra la nasconde: l'app resta nella tray per i backup pianificati.
 	u.mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
