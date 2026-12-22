@@ -140,10 +140,20 @@ func (u *ui) buildWindow() error {
 		u.openSection(first)
 	}
 	// Chiudere la finestra la nasconde: l'app resta nella tray per i backup pianificati.
+	// walk per impostazione predefinita chiude l'intera applicazione quando si
+	// chiude la finestra principale, anche se l'evento Closing la annulla.
+	u.mw.SetExitOnClose(false)
 	u.mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
 		if !u.quitting {
 			*canceled = true
 			u.mw.Hide()
+			// La prima volta spiega dove è finita l'app: su Windows 11 l'icona
+			// nuova sta spesso nascosta sotto la freccia ^ vicino all'orologio.
+			if !u.trayHintShown && u.ni != nil {
+				u.trayHintShown = true
+				_ = u.ni.ShowInfo(platform.AppName+" è ancora attivo",
+					"Continua a fare i backup da qui, vicino all'orologio. Se non vedi l'icona, cercala sotto la freccia ^. Per chiuderlo davvero usa Esci dal menu dell'icona.")
+			}
 		}
 	})
 	return nil
