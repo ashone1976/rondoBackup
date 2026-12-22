@@ -130,6 +130,8 @@ type Config struct {
 	// pianificata (necessario per VSS) invece che dalla chiave Run.
 	AutostartAdmin bool  `json:"autostart_admin"`
 	Vault          Vault `json:"vault"`
+	// UIStyle è lo stile della finestra su Windows: moderno, barra, classico.
+	UIStyle string `json:"ui_style,omitempty"`
 }
 
 // Default restituisce una configurazione iniziale sensata.

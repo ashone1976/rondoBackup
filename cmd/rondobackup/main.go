@@ -77,17 +77,6 @@ func main() {
 	if err != nil {
 		fatal("Pannello non avviato: " + err.Error())
 	}
-	open := func() {
-		if err := platform.OpenURL(srv.URL()); err != nil {
-			a.Logger.Printf("apertura browser: %v", err)
-		}
-	}
-	openVault := func() {
-		if err := platform.OpenURL(srv.VaultURL()); err != nil {
-			a.Logger.Printf("apertura browser: %v", err)
-		}
-	}
-
 	srv.Quit = func() { os.Exit(0) }
 	a.Quit = func() { a.Cancel(); _ = a.VaultLock(); os.Exit(0) }
 	stop := make(chan struct{})
@@ -106,32 +95,26 @@ func main() {
 		close(stop)
 		return
 	}
-	// All'avvio si chiede il codice dell'unità cifrata, se configurata.
-	if a.VaultStatus().Configured {
-		go func() {
-			time.Sleep(700 * time.Millisecond)
-			openVault()
-		}()
-	} else if !*background {
-		go func() {
-			time.Sleep(700 * time.Millisecond)
-			open()
-		}()
-	}
 	srv.Quit = func() {
 		a.Cancel()
 		_ = a.VaultLock()
-		tray.Quit()
+		quitUI()
 	}
 	a.Quit = srv.Quit
 	platform.ListenQuit(func() {
 		a.Logger.Printf("chiusura richiesta da un'altra istanza (installazione)")
 		srv.Quit()
 	})
-	tray.Run(a, open, openVault, func() {
+	runUI(a, srv, *background, func() {
 		close(stop)
 		a.Logger.Printf("RondoBackup chiuso")
 	})
+}
+
+func openURL(a *app.App, url string) {
+	if err := platform.OpenURL(url); err != nil {
+		a.Logger.Printf("apertura browser: %v", err)
+	}
 }
 
 func fatal(msg string) {

@@ -631,6 +631,8 @@ $('#v-forget-form').addEventListener('submit', async (ev) => {
 (async () => {
   await refresh();
   if (S) { fillMail(); fillSettings(); if (S.ready_error) showTab('storage'); }
+  const h = location.hash.slice(1);
+  if (h && h !== 'vault' && document.getElementById('tab-' + h)) showTab(h);
   if (location.hash === '#vault') { showTab('vault'); const c = $('#v-unlock-form [name=code]'); if (c) c.focus(); }
   setInterval(refresh, 2000);
 })();
