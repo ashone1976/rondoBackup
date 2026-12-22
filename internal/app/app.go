@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 	"rondobackup/internal/platform"
 	"rondobackup/internal/schedule"
 	"rondobackup/internal/secret"
+	"rondobackup/internal/sshsetup"
 	"rondobackup/internal/update"
 	"rondobackup/internal/vault"
 )
@@ -55,7 +55,7 @@ type App struct {
 	keyFile    string
 	knownHosts string
 	logger     *log.Logger
-	logOut     io.Writer
+	logOut     *secret.Log
 
 	view  View   // protetto da mu
 	decoy *decoy // quello che si vede quando view non è ViewReal
@@ -91,7 +91,7 @@ func New(dataDir string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	logFile, err := openLog(filepath.Join(dataDir, "logs", "rondobackup.log"))
+	logFile, err := secret.OpenLog(filepath.Join(dataDir, "logs", "rondobackup.log"), 5<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +107,14 @@ func New(dataDir string) (*App, error) {
 		logOut:     logFile,
 		state:      config.State{Jobs: map[string]*config.JobState{}},
 	}
-	_ = readJSON(a.statePath(), &a.state)
+	if err := config.ReadJSON(a.statePath(), &a.state); err == nil {
+		a.saveStateLocked() // riscrive cifrato lo stato in chiaro delle versioni precedenti
+	}
+	if changed, err := sshsetup.HashKnownHosts(a.knownHosts); err != nil {
+		a.logger.Printf("known_hosts: %v", err)
+	} else if changed {
+		_ = platform.RestrictFile(a.knownHosts)
+	}
 	if a.state.Jobs == nil {
 		a.state.Jobs = map[string]*config.JobState{}
 	}
@@ -122,21 +129,10 @@ func New(dataDir string) (*App, error) {
 	return a, nil
 }
 
-// openLog apre il file di log, ruotandolo oltre i 5 MB.
-func openLog(path string) (*os.File, error) {
-	if st, err := os.Stat(path); err == nil && st.Size() > 5<<20 {
-		_ = os.Rename(path, path+".1")
-	}
-	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-}
-
-// logPath restituisce il percorso del log.
-func (a *App) logPath() string { return filepath.Join(a.dataDir, "logs", "rondobackup.log") }
-
 func (a *App) statePath() string { return filepath.Join(a.dataDir, "state.json") }
 
 func (a *App) saveStateLocked() {
-	if err := config.WriteJSONAtomic(a.statePath(), a.state); err != nil {
+	if err := config.WriteJSON(a.statePath(), a.state); err != nil {
 		a.logger.Printf("salvataggio stato: %v", err)
 	}
 }
@@ -422,7 +418,7 @@ func (a *App) notifyResult(cfg config.Config, job config.Job, status, msg string
 			fmt.Fprintf(&b, "\nFile non letti:\n- %s\n", strings.Join(sum.Warnings, "\n- "))
 		}
 	}
-	fmt.Fprintf(&b, "\nLog completo sul PC: %s\n", a.logPath())
+	fmt.Fprintf(&b, "\nIl registro completo è in RondoBackup, sezione Registro.\n")
 	a.sendMail(subject, b.String())
 }
 

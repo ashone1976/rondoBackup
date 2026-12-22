@@ -1,8 +1,8 @@
 // Package config gestisce la configurazione persistente di RondoBackup.
 //
-// I segreti (password del repository, password SMTP) non vengono mai salvati
-// in chiaro: sono cifrati dal pacchetto secret (DPAPI su Windows) e qui
-// compaiono solo come stringhe base64 opache.
+// Il file è cifrato per intero dal pacchetto secret (DPAPI su Windows). I
+// segreti (password del repository, password SMTP) sono cifrati anche dentro
+// la configurazione e qui compaiono solo come stringhe base64 opache.
 package config
 
 import (
@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"rondobackup/internal/secret"
 )
 
 // Storage descrive la destinazione remota (Hetzner Storage Box via SFTP).
@@ -244,19 +246,23 @@ type Store struct {
 // Open apre (o crea) il file di configurazione.
 func Open(path string) (*Store, error) {
 	s := &Store{path: path}
-	data, err := os.ReadFile(path)
+	data, plain, err := secret.ReadFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		s.cfg = Default()
 		return s, s.saveLocked()
 	case err != nil:
-		return nil, err
+		return nil, fmt.Errorf("configurazione non leggibile (%s): %w", path, err)
 	}
 	cfg := Default()
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("configurazione danneggiata (%s): %w", path, err)
 	}
 	s.cfg = cfg
+	if plain {
+		// File in chiaro di una versione precedente: si riscrive cifrato.
+		return s, s.saveLocked()
+	}
 	return s, nil
 }
 
@@ -280,7 +286,7 @@ func (s *Store) Update(fn func(c *Config) error) error {
 }
 
 func (s *Store) saveLocked() error {
-	return WriteJSONAtomic(s.path, s.cfg)
+	return WriteJSON(s.path, s.cfg)
 }
 
 func clone(c *Config) Config {
@@ -290,20 +296,22 @@ func clone(c *Config) Config {
 	return out
 }
 
-// WriteJSONAtomic scrive v come JSON in path tramite file temporaneo e rename.
-func WriteJSONAtomic(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
+// WriteJSON scrive v in path come JSON cifrato, in modo atomico.
+func WriteJSON(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	return secret.WriteFile(path, data)
+}
+
+// ReadJSON legge un file scritto con WriteJSON o, delle versioni precedenti, in chiaro.
+func ReadJSON(path string, v any) error {
+	data, _, err := secret.ReadFile(path)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return json.Unmarshal(data, v)
 }
 
 // JobState è lo stato runtime di un lavoro, salvato separatamente.

@@ -53,9 +53,9 @@ RondoBackup.exe (Go)
 
 | Percorso | Contenuto |
 |---|---|
-| `%APPDATA%\RondoBackup\config.json` | configurazione (segreti cifrati con DPAPI) |
+| `%APPDATA%\RondoBackup\config.json` | configurazione, cifrata con DPAPI |
 | `%APPDATA%\RondoBackup\ssh\` | chiave Ed25519 del PC e impronta del server fissata |
-| `%APPDATA%\RondoBackup\logs\` | registro |
+| `%APPDATA%\RondoBackup\logs\` | registro cifrato (si legge dalla sezione Registro dell'app) |
 | `%LOCALAPPDATA%\RondoBackup\restic-cache\` | cache dei metadati (velocizza i backup) |
 
 ## Sviluppo

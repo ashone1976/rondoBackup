@@ -5,6 +5,7 @@ package gui
 import (
 	"crypto/rand"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/tailscale/walk"
@@ -41,15 +42,20 @@ func (u *ui) logWidgets() []Widget {
 		te.SendMessage(win.EM_SCROLLCARET, 0, 0)
 	}
 	refreshBtn, _ := u.button("Aggiorna", true, load)
-	buttons := []Widget{refreshBtn}
-	if dir := u.a.LogDir(); dir != "" {
-		folderBtn, _ := u.button("Apri la cartella del registro", false, func() {
-			if err := platform.OpenFolder(dir); err != nil {
-				u.errorBox(err)
-			}
-		})
-		buttons = append(buttons, folderBtn)
-	}
+	// Il registro sul disco è cifrato: per mandarlo a qualcuno se ne salva una copia.
+	copyBtn, _ := u.button("Salva una copia…", false, func() {
+		fd := walk.FileDialog{Title: "Salva una copia leggibile del registro", Filter: "Testo (*.txt)|*.txt", FilePath: "RondoBackup-registro.txt"}
+		if ok, _ := fd.ShowSave(u.mw); !ok || fd.FilePath == "" {
+			return
+		}
+		data, err := u.a.LogText()
+		if err == nil {
+			err = os.WriteFile(fd.FilePath, []byte(data), 0o600)
+		}
+		if err != nil {
+			u.errorBox(err)
+		}
+	})
 	u.pageInit = load
 	w := u.pageTitle("Registro")
 	return append(w,
@@ -59,7 +65,7 @@ func (u *ui) logWidgets() []Widget {
 				AssignTo: &te, ReadOnly: true, VScroll: true, HScroll: true, StretchFactor: 100,
 				Font: Font{Family: "Consolas", PointSize: 9},
 			},
-			buttonRow(buttons...),
+			buttonRow(refreshBtn, copyBtn),
 		),
 	)
 }

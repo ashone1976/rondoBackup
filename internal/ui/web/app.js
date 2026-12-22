@@ -542,7 +542,6 @@ async function loadLog() {
   } catch (e) { $('#log-text').textContent = e.message; }
 }
 $('#log-refresh').addEventListener('click', loadLog);
-$('#log-open').addEventListener('click', () => api('POST', '/api/open-folder', { which: 'logs' }).catch((e) => toast(e.message, true)));
 
 // ---------- unità cifrata ----------
 function renderVault() {

@@ -261,7 +261,6 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"public_key":        a.ExistingPublicKey(),
 		"overall":           overall,
 		"overall_msg":       msg,
-		"log_path":          a.LogDir(),
 		"data_dir":          a.DataDir(),
 		"vault":             a.VaultStatus(),
 		"update":            a.UpdateStatus(),
@@ -714,9 +713,6 @@ func (s *Server) openFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := s.App.DataDir()
-	if in.Which == "logs" {
-		dir = s.App.LogDir()
-	}
 	if dir == "" {
 		writeErr(w, errors.New("cartella non disponibile"))
 		return

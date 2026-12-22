@@ -98,7 +98,46 @@ func PinHostKey(knownHostsPath, host string, port int, expectedFP string) error 
 	if err := os.MkdirAll(filepath.Dir(knownHostsPath), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(knownHostsPath, []byte(line+"\n"), 0o600)
+	if err := os.WriteFile(knownHostsPath, []byte(line+"\n"), 0o600); err != nil {
+		return err
+	}
+	_, err = HashKnownHosts(knownHostsPath)
+	return err
+}
+
+// HashKnownHosts sostituisce i nomi dei server in known_hosts con la loro
+// impronta (formato |1|… di OpenSSH), così il file non rivela l'indirizzo.
+// ssh, rclone e il pacchetto knownhosts la verificano normalmente. changed dice
+// se il file è stato riscritto.
+func HashKnownHosts(path string) (changed bool, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		hosts, rest, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || strings.HasPrefix(hosts, "|") || strings.HasPrefix(hosts, "#") || strings.HasPrefix(hosts, "@") {
+			out = append(out, line)
+			continue
+		}
+		changed = true
+		// Una riga con impronta contiene un solo nome.
+		for _, h := range strings.Split(hosts, ",") {
+			out = append(out, knownhosts.HashHostname(h)+" "+rest)
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strings.Join(out, "\n")+"\n"), 0o600); err != nil {
+		return false, err
+	}
+	return true, os.Rename(tmp, path)
 }
 
 func clientConfig(user string, auth ssh.AuthMethod, knownHostsPath string) (*ssh.ClientConfig, error) {

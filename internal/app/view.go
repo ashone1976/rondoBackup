@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"rondobackup/internal/config"
@@ -252,19 +251,10 @@ func (a *App) LogText() (string, error) {
 	if d := a.fake(); d != nil {
 		return d.logText(), nil
 	}
-	data, err := os.ReadFile(a.logPath())
-	return string(data), err
+	return a.logOut.Text()
 }
 
-// LogDir e DataDir restituiscono le cartelle dell'app, "" se non si possono mostrare.
-func (a *App) LogDir() string {
-	if a.fake() != nil {
-		return ""
-	}
-	return filepath.Dir(a.logPath())
-}
-
-// DataDir: vedi LogDir.
+// DataDir restituisce la cartella dell'app, "" se non si può mostrare.
 func (a *App) DataDir() string {
 	if a.fake() != nil {
 		return ""

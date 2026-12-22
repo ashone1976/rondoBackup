@@ -208,10 +208,9 @@ func (u *ui) buildTray() error {
 	u.trayUnlock = add("Sblocca…", u.askVaultCode)
 	u.trayLock = add("Blocca", func() { go u.a.VaultLock() })
 	_ = menu.Add(walk.NewSeparatorAction())
-	u.trayLog = add("Apri cartella registro", func() {
-		if dir := u.a.LogDir(); dir != "" {
-			_ = platform.OpenFolder(dir)
-		}
+	u.trayLog = add("Apri registro", func() {
+		u.showWindow()
+		u.goTo("Registro")
 	})
 	add("Esci", u.confirmQuit)
 	return ni.SetVisible(true)
@@ -268,7 +267,7 @@ func (u *ui) refresh() {
 		locked := u.view == app.ViewLocked
 		_ = u.trayRunAll.SetVisible(!locked)
 		_ = u.trayCancel.SetVisible(!locked)
-		_ = u.trayLog.SetVisible(u.a.LogDir() != "")
+		_ = u.trayLog.SetVisible(!locked)
 		_ = u.trayUnlock.SetVisible(vs.Configured && !vs.Mounted && vs.Busy == "")
 		_ = u.trayLock.SetVisible(vs.Configured && !locked)
 	}
@@ -297,4 +296,16 @@ func (u *ui) runDialog(d *walk.Dialog) {
 	u.dialogs[d] = true
 	d.Run()
 	delete(u.dialogs, d)
+}
+
+// goTo apre una sezione per titolo, in qualunque stile di finestra.
+func (u *ui) goTo(title string) {
+	for i, sec := range u.sections {
+		if sec.title == title {
+			if u.tabs != nil {
+				_ = u.tabs.SetCurrentIndex(i)
+			}
+			u.openSection(sec)
+		}
+	}
 }
