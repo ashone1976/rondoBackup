@@ -15,6 +15,7 @@ import (
 	"rondobackup/internal/tray"
 	"rondobackup/internal/ui"
 	"rondobackup/internal/update"
+	"rondobackup/internal/vault"
 )
 
 var version = "dev"
@@ -54,6 +55,11 @@ func main() {
 		update.Cleanup(filepath.Dir(exe))
 	}
 	platform.SetInstalledVersion(version)
+	// Un'unità cifrata rimasta montata da una sessione chiusa in modo forzato
+	// viene chiusa: senza RondoBackup nessuno la bloccherebbe.
+	if n := vault.KillStray(platform.FindRclone()); n > 0 {
+		a.Logger.Printf("unità cifrata: chiusi %d processi rclone rimasti da una sessione precedente", n)
+	}
 	if cfg := a.Store.Get(); cfg.Autostart {
 		// Con l'avvio come amministratore ci pensa l'attività pianificata.
 		if err := platform.SetAutostart(!cfg.AutostartAdmin); err != nil {
