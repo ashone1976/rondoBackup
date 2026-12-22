@@ -44,3 +44,13 @@ done
 ( cd "$OUT" && sha256sum RondoBackup.exe restic.exe rclone.exe > SHA256SUMS.txt )
 ( cd dist && rm -f "$(basename "$OUT").zip" && zip -qr "$(basename "$OUT").zip" "$(basename "$OUT")" )
 echo ">> dist/$(basename "$OUT").zip"
+
+# Installazione guidata (.exe) con NSIS, se disponibile.
+if command -v makensis >/dev/null; then
+  SETUP="dist/RondoBackup-Setup-${VERSION}.exe"
+  makensis -V2 -DVERSION="$VERSION" -DNUMVER="$NUMVER" -DSRC="$PWD/$OUT" \
+    -DICON="$PWD/cmd/rondobackup/winres/icon.ico" -DOUTFILE="$PWD/$SETUP" installer/rondobackup.nsi
+  echo ">> $SETUP"
+else
+  echo ">> makensis non trovato: setup .exe non creato"
+fi

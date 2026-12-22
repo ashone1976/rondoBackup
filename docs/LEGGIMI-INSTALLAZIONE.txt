@@ -2,7 +2,7 @@ RONDOBACKUP - INSTALLAZIONE
 ===========================
 
 1. Estrai lo zip in una cartella qualsiasi.
-2. Doppio clic su "installa.cmd".
+2. Doppio clic su "installa.cmd" (oppure usa RondoBackup-Setup.exe dalla pagina della release).
    Se Windows mostra "Windows ha protetto il PC", premi "Ulteriori informazioni" e poi "Esegui comunque".
 3. RondoBackup si avvia: compare la sua icona nella barra delle applicazioni,
    vicino all'orologio, e si apre la finestra con la Guida.
