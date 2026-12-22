@@ -19,16 +19,18 @@ type theme struct {
 	bg, navBg, cardBg, accent, text, muted, line walk.Color
 	// navText e navMuted: colori del testo nel menu (chiari su fondo scuro).
 	navText, navMuted walk.Color
-	// ident: identità "Caveau" (fascia di stato con quadrante, titoli Bahnschrift).
+	// ident: identità Rondo (fascia di stato con il cerchio dei lavori, carattere Gabarito).
 	ident bool
 }
 
 var themes = []*theme{
 	{
-		id: "caveau", label: "Caveau", nav: "side", cards: true, ident: true,
-		bg: walk.RGB(0xF1, 0xF3, 0xF2), navBg: walk.RGB(0x0F, 0x4C, 0x5C), cardBg: walk.RGB(0x0A, 0x37, 0x42),
-		accent: walk.RGB(0xC9, 0xA0, 0x4A), text: walk.RGB(0x1B, 0x25, 0x28), muted: walk.RGB(0x5A, 0x6B, 0x70), line: walk.RGB(0xD5, 0xDC, 0xDD),
-		navText: walk.RGB(0xFF, 0xFF, 0xFF), navMuted: walk.RGB(0x9F, 0xBD, 0xC4),
+		// I colori e il carattere di rondochat.com: notte, verde Rondo e i
+		// colori dei cerchi (bianco, giallo, corallo, lilla).
+		id: "rondo", label: "Rondo", nav: "side", cards: true, ident: true,
+		bg: rondoBianco, navBg: rondoNotte, cardBg: rondoVerde,
+		accent: rondoVerde, text: rondoNotte, muted: rondoTesto, line: rondoMenta,
+		navText: rondoBianco, navMuted: walk.RGB(0xA9, 0xB6, 0xC6),
 	},
 	{
 		id: "moderno", label: "Moderno (menu a sinistra)", nav: "side", cards: true,
@@ -53,6 +55,19 @@ func themeByID(id string) *theme {
 	}
 	return themes[0]
 }
+
+// Palette del marchio Rondo (rondochat.com).
+var (
+	rondoNotte   = walk.RGB(0x03, 0x15, 0x2B)
+	rondoVerde   = walk.RGB(0x10, 0xBE, 0x8C)
+	rondoBosco   = walk.RGB(0x00, 0x66, 0x4A)
+	rondoMenta   = walk.RGB(0xE2, 0xF6, 0xED)
+	rondoTesto   = walk.RGB(0x3A, 0x4B, 0x5E)
+	rondoBianco  = walk.RGB(0xFF, 0xFF, 0xFF)
+	rondoGiallo  = walk.RGB(0xFF, 0xD2, 0x4A)
+	rondoCorallo = walk.RGB(0xFF, 0x8B, 0x6B)
+	rondoLilla   = walk.RGB(0xCB, 0xB8, 0xFF)
+)
 
 // Simboli del carattere "Segoe MDL2 Assets" (Windows 10 e 11).
 const (
@@ -82,7 +97,7 @@ func (u *ui) card(title string, assign **walk.Composite, visible bool, stretch i
 	if u.th.ident {
 		all := []Widget{}
 		if title != "" {
-			all = append(all, Label{Text: title, Font: Font{Family: "Bahnschrift SemiBold", PointSize: 13}, TextColor: u.th.text})
+			all = append(all, Label{Text: title, Font: Font{Family: fontBody, PointSize: 14, Bold: true}, TextColor: u.th.text})
 		}
 		all = append(all, children...)
 		return Composite{
@@ -110,7 +125,7 @@ func (u *ui) pageTitle(text string) []Widget {
 		return nil
 	}
 	if u.th.ident {
-		return []Widget{Label{Text: text, Font: Font{Family: "Bahnschrift SemiBold", PointSize: 22}, TextColor: u.th.text, MinSize: Size{Height: 44}}}
+		return []Widget{Label{Text: text, Font: Font{Family: fontHeavy, PointSize: 24}, TextColor: u.th.text, MinSize: Size{Height: 48}}}
 	}
 	return []Widget{Label{Text: text, Font: Font{Family: "Segoe UI Semibold", PointSize: 18}, TextColor: u.th.text, MinSize: Size{Height: 40}}}
 }
@@ -140,8 +155,8 @@ func (u *ui) navWidget(nb *navBar) Widget {
 	nb.font, _ = walk.NewFont("Segoe UI", 10, 0)
 	nb.fontSel, _ = walk.NewFont("Segoe UI Semibold", 10, 0)
 	if nb.th.ident {
-		nb.font, _ = walk.NewFont("Bahnschrift", 11, 0)
-		nb.fontSel, _ = walk.NewFont("Bahnschrift SemiBold", 11, 0)
+		nb.font, _ = walk.NewFont(fontBody, 11, 0)
+		nb.fontSel, _ = walk.NewFont(fontBody, 11, walk.FontBold)
 	}
 	gsize := 12
 	if !nb.vertical {
@@ -242,7 +257,11 @@ func (nb *navBar) paint(c *walk.Canvas, _ walk.Rectangle) error {
 			font = nb.fontSel
 		}
 		if nb.vertical {
-			if selected {
+			if selected && nb.th.ident {
+				// Pillola verde con testo notte, come i bottoni del sito.
+				_ = c.FillRoundedRectanglePixels(sel, r, walk.Size{Width: r.Height, Height: r.Height})
+				color = nb.th.navBg
+			} else if selected {
 				_ = c.FillRoundedRectanglePixels(sel, r, walk.Size{Width: nb.px(8), Height: nb.px(8)})
 				_ = c.FillRoundedRectanglePixels(acc, walk.Rectangle{X: r.X + nb.px(2), Y: r.Y + r.Height/2 - nb.px(8), Width: nb.px(3), Height: nb.px(16)}, walk.Size{Width: nb.px(3), Height: nb.px(3)})
 			}
@@ -252,6 +271,9 @@ func (nb *navBar) paint(c *walk.Canvas, _ walk.Rectangle) error {
 			}
 			if selected {
 				gc = nb.th.accent
+				if nb.th.ident {
+					gc = nb.th.navBg
+				}
 			}
 			_ = c.DrawTextPixels(string(it.glyph), nb.glyph, gc, walk.Rectangle{X: r.X + nb.px(14), Y: r.Y, Width: nb.px(24), Height: r.Height}, walk.TextSingleLine|walk.TextVCenter|walk.TextCenter)
 			_ = c.DrawTextPixels(it.title, font, color, walk.Rectangle{X: r.X + nb.px(48), Y: r.Y, Width: r.Width - nb.px(52), Height: r.Height}, walk.TextSingleLine|walk.TextVCenter|walk.TextEndEllipsis)

@@ -37,6 +37,8 @@ type ui struct {
 
 	icons     map[app.Status]*walk.Icon
 	appIcon   *walk.Icon
+	logo      *walk.Bitmap
+	logoIcon  *walk.Icon
 	bold      *walk.Font
 	title     *walk.Font
 	quitting  bool
@@ -70,6 +72,8 @@ func Run(a *app.App, opt Options) {
 	}
 	u := &ui{a: a, opt: opt, wapp: wapp, icons: map[app.Status]*walk.Icon{}, lastSt: -1}
 	u.loadIcons()
+	loadBrandFonts()
+	u.logo, u.logoIcon = logoBitmap()
 	u.th = themeByID(a.Store.Get().UIStyle)
 	u.bold, _ = walk.NewFont("Segoe UI", 9, walk.FontBold)
 	u.title, _ = walk.NewFont("Segoe UI", 12, walk.FontBold)

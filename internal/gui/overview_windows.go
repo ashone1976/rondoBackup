@@ -253,7 +253,7 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 
 	cfg := u.a.Store.Get()
 	rows := make([]jobRow, 0, len(cfg.Jobs))
-	var codes []string
+	var codes, names []string
 	var lastOK, nextT time.Time
 	var nextName string
 	for _, j := range cfg.Jobs {
@@ -297,12 +297,12 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 			lastOK = js.LastSuccess
 		}
 		if j.Enabled {
-			codes = append(codes, r.statusCode)
+			codes, names = append(codes, r.statusCode), append(names, j.Name)
 		}
 		rows = append(rows, r)
 	}
 	if o.dial != nil {
-		o.dial.set(codes, run != nil)
+		o.dial.set(codes, names, run != nil)
 		_ = o.statusLbl.SetText(bandHeadline(st))
 		line1 := "Nessun backup completato finora"
 		if !lastOK.IsZero() {

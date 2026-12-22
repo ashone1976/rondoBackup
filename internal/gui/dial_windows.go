@@ -5,6 +5,8 @@ package gui
 import (
 	"fmt"
 	"math"
+	"strings"
+	"unicode"
 
 	"github.com/tailscale/walk"
 	. "github.com/tailscale/walk/declarative"
@@ -12,34 +14,27 @@ import (
 	"rondobackup/internal/app"
 )
 
-// Colori dei segnali sulla fascia scura (stile Caveau).
-var (
-	sigOK    = walk.RGB(0x6F, 0xCF, 0x97)
-	sigWarn  = walk.RGB(0xF2, 0xB8, 0x4B)
-	sigErr   = walk.RGB(0xFF, 0x6B, 0x5E)
-	sigIdle  = walk.RGB(0x3E, 0x6E, 0x7A)
-	sigRun   = walk.RGB(0xFF, 0xFF, 0xFF)
-	bandText = walk.RGB(0xFF, 0xFF, 0xFF)
-	bandSub  = walk.RGB(0xB9, 0xD2, 0xD7)
-)
-
-// dial è il quadrante a combinazione: una tacca per ogni lavoro, colorata
-// secondo l'ultimo esito; al centro quanti lavori sono riusciti.
+// dial è il "cerchio" della Panoramica, ripreso da rondochat.com: un anello
+// scuro con un tondo per ogni lavoro di backup, colorato secondo l'ultimo
+// esito (bianco riuscito, giallo avvisi, corallo errore, lilla mai eseguito).
+// Al centro quanti lavori sono a posto.
 type dial struct {
 	cw    *walk.CustomWidget
 	th    *theme
 	codes []string // esito di ogni lavoro attivo
+	names []string // nome di ogni lavoro attivo, per le iniziali
 	run   bool
-	phase int // per la tacca del lavoro in corso
+	phase int // per far pulsare il lavoro in corso
 
-	big, small *walk.Font
+	big, small, seat *walk.Font
 }
 
-const dialSize96 = 118
+const dialSize96 = 176
 
 func (u *ui) dialWidget(d *dial) Widget {
-	d.big, _ = walk.NewFont("Bahnschrift SemiBold", 20, 0)
-	d.small, _ = walk.NewFont("Bahnschrift Light", 8, 0)
+	d.big, _ = walk.NewFont(fontHeavy, 22, 0)
+	d.small, _ = walk.NewFont(fontBody, 9, 0)
+	d.seat, _ = walk.NewFont(fontHeavy, 9, 0)
 	return Composite{
 		MinSize: Size{Width: dialSize96, Height: dialSize96},
 		MaxSize: Size{Width: dialSize96, Height: dialSize96},
@@ -53,14 +48,14 @@ func (u *ui) dialWidget(d *dial) Widget {
 	}
 }
 
-func (d *dial) set(codes []string, running bool) {
+func (d *dial) set(codes, names []string, running bool) {
 	changed := running || d.run != running || len(codes) != len(d.codes)
 	for i := range codes {
-		if !changed && codes[i] != d.codes[i] {
+		if !changed && (codes[i] != d.codes[i] || names[i] != d.names[i]) {
 			changed = true
 		}
 	}
-	d.codes, d.run = codes, running
+	d.codes, d.names, d.run = codes, names, running
 	if running {
 		d.phase++
 	}
@@ -69,109 +64,109 @@ func (d *dial) set(codes []string, running bool) {
 	}
 }
 
+// initials restituisce due lettere per il tondo di un lavoro ("Foto" → "FO").
+func initials(name string) string {
+	var out []rune
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			out = append(out, unicode.ToUpper(r))
+			if len(out) == 2 {
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return "?"
+	}
+	return strings.ToUpper(string(out))
+}
+
 func (d *dial) paint(c *walk.Canvas, _ walk.Rectangle) error {
 	dpi := c.DPI()
 	px := func(v float64) int { return int(v * float64(dpi) / 96) }
 	b := d.cw.ClientBoundsPixels()
-	bg, _ := walk.NewSolidColorBrush(d.th.navBg)
-	defer bg.Dispose()
-	_ = c.FillRectanglePixels(bg, walk.Rectangle{Width: b.Width, Height: b.Height})
-
-	cx, cy := float64(b.Width)/2, float64(b.Height)/2
-	r := math.Min(cx, cy) - float64(px(2))
-
-	// Disco del quadrante.
-	face, _ := walk.NewSolidColorBrush(d.th.cardBg)
-	defer face.Dispose()
-	_ = c.FillEllipsePixels(face, walk.Rectangle{X: int(cx - r), Y: int(cy - r), Width: int(2 * r), Height: int(2 * r)})
-
-	line := func(col walk.Color, width int, a, r1, r2 float64) {
+	fill := func(col walk.Color, cx, cy, r float64) {
 		br, err := walk.NewSolidColorBrush(col)
 		if err != nil {
 			return
 		}
 		defer br.Dispose()
-		pen, err := walk.NewGeometricPen(walk.PenSolid|walk.PenCapFlat, width, br)
-		if err != nil {
-			return
-		}
-		defer pen.Dispose()
-		s, co := math.Sin(a), math.Cos(a)
-		_ = c.DrawLinePixels(pen,
-			walk.Point{X: int(cx + r1*s), Y: int(cy - r1*co)},
-			walk.Point{X: int(cx + r2*s), Y: int(cy - r2*co)})
+		_ = c.FillEllipsePixels(br, walk.Rectangle{X: int(cx - r), Y: int(cy - r), Width: int(2 * r), Height: int(2 * r)})
 	}
+	bg, _ := walk.NewSolidColorBrush(rondoVerde)
+	defer bg.Dispose()
+	_ = c.FillRectanglePixels(bg, walk.Rectangle{Width: b.Width, Height: b.Height})
 
-	// Tacche minori, come la ghiera di una cassaforte.
-	for i := 0; i < 60; i++ {
-		a := float64(i) * 2 * math.Pi / 60
-		l := 0.06
-		if i%5 == 0 {
-			l = 0.11
-		}
-		line(sigIdle, px(1), a, r*(0.93-l), r*0.93)
-	}
+	cx, cy := float64(b.Width)/2, float64(b.Height)/2
+	seatR := float64(px(17))
+	outer := math.Min(cx, cy) - seatR*0.35
+	ring := outer * 0.30 // spessore dell'anello
+	mid := outer - ring/2
 
-	// Una tacca spessa per ogni lavoro, distribuite sulla ghiera.
+	// L'anello scuro.
+	fill(rondoNotte, cx, cy, outer)
+	fill(rondoVerde, cx, cy, outer-ring)
+
+	// Un tondo per lavoro, a partire dall'alto in senso orario.
 	n := len(d.codes)
+	ok := 0
 	for i, code := range d.codes {
 		a := float64(i) * 2 * math.Pi / float64(n)
-		col := sigIdle
+		if n > 1 {
+			a -= math.Pi / float64(n) / 2 // un po' sfalsati, come nel cerchio del sito
+		}
+		x, y := cx+mid*math.Sin(a), cy-mid*math.Cos(a)
+		col := rondoLilla
 		switch code {
 		case "ok":
-			col = sigOK
+			col = rondoBianco
+			ok++
 		case "warning":
-			col = sigWarn
+			col = rondoGiallo
+			ok++
 		case "error":
-			col = sigErr
+			col = rondoCorallo
 		case "running":
-			col = sigRun
+			col = rondoMenta
 			if d.phase%2 == 1 {
-				col = sigOK
+				col = rondoVerde
 			}
 		}
-		line(col, px(5), a, r*0.66, r*0.93)
+		fill(col, x, y, seatR)
+		_ = c.DrawTextPixels(initials(d.names[i]), d.seat, rondoNotte,
+			walk.Rectangle{X: int(x - seatR), Y: int(y - seatR), Width: int(2 * seatR), Height: int(2 * seatR)},
+			walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
 	}
 
-	// Indice in ottone in alto, come il riferimento di una combinazione.
-	tri, _ := walk.NewSolidColorBrush(d.th.accent)
-	defer tri.Dispose()
-	_ = c.FillRectanglePixels(tri, walk.Rectangle{X: int(cx) - px(1.5), Y: int(cy-r) - px(1), Width: px(3), Height: px(7)})
-
-	// Al centro: lavori riusciti su totale.
-	ok := 0
-	for _, code := range d.codes {
-		if code == "ok" || code == "warning" {
-			ok++
-		}
-	}
-	text := fmt.Sprintf("%d/%d", ok, n)
+	// Al centro: lavori a posto su totale.
+	text, sub := fmt.Sprintf("%d di %d", ok, n), "a posto"
 	if n == 0 {
-		text = "–"
+		text, sub = "0", "lavori"
 	}
-	_ = c.DrawTextPixels(text, d.big, bandText, walk.Rectangle{X: 0, Y: int(cy) - px(18), Width: b.Width, Height: px(30)}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
-	_ = c.DrawTextPixels("lavori", d.small, bandSub, walk.Rectangle{X: 0, Y: int(cy) + px(10), Width: b.Width, Height: px(16)}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
+	_ = c.DrawTextPixels(text, d.big, rondoNotte, walk.Rectangle{X: 0, Y: int(cy) - px(20), Width: b.Width, Height: px(30)}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
+	_ = c.DrawTextPixels(sub, d.small, rondoNotte, walk.Rectangle{X: 0, Y: int(cy) + px(9), Width: b.Width, Height: px(18)}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
 	return nil
 }
 
-// band è la fascia di stato in cima alla Panoramica nello stile Caveau.
+// bandWidgets è la fascia verde in cima alla Panoramica, come la prima
+// schermata di rondochat.com: frase grande a sinistra, cerchio a destra.
 func (u *ui) bandWidgets() Widget {
 	o := &u.ov
 	o.dial = &dial{th: u.th}
 	return Composite{
-		Background: SolidColorBrush{Color: u.th.navBg},
-		Layout:     HBox{Margins: Margins{Left: 22, Top: 18, Right: 22, Bottom: 18}, Spacing: 22},
+		Background: SolidColorBrush{Color: rondoVerde},
+		Layout:     HBox{Margins: Margins{Left: 30, Top: 14, Right: 22, Bottom: 14}, Spacing: 18},
 		Children: []Widget{
-			u.dialWidget(o.dial),
 			Composite{Layout: VBox{MarginsZero: true, Spacing: 4}, Children: []Widget{
 				VSpacer{},
-				Label{AssignTo: &o.statusLbl, Font: Font{Family: "Bahnschrift SemiBold", PointSize: 24}, TextColor: bandText},
-				Label{AssignTo: &o.bandLine1, Font: Font{Family: "Segoe UI", PointSize: 10}, TextColor: bandSub},
-				Label{AssignTo: &o.bandLine2, Font: Font{Family: "Segoe UI", PointSize: 10}, TextColor: bandSub},
-				Label{AssignTo: &o.setupLbl, Visible: false, Font: Font{Family: "Segoe UI", PointSize: 10}, TextColor: sigWarn},
+				Label{AssignTo: &o.statusLbl, Font: Font{Family: fontHeavy, PointSize: 30}, TextColor: rondoNotte},
+				Label{AssignTo: &o.bandLine1, Font: Font{Family: fontBody, PointSize: 11}, TextColor: rondoNotte},
+				Label{AssignTo: &o.bandLine2, Font: Font{Family: fontBody, PointSize: 11}, TextColor: rondoNotte},
+				Label{AssignTo: &o.setupLbl, Visible: false, Font: Font{Family: fontBody, PointSize: 11, Bold: true}, TextColor: rondoNotte},
 				VSpacer{},
 			}},
 			HSpacer{},
+			u.dialWidget(o.dial),
 		},
 	}
 }
@@ -180,11 +175,11 @@ func (u *ui) bandWidgets() Widget {
 func bandHeadline(st app.Status) string {
 	switch st {
 	case app.StatusRunning:
-		return "Backup in corso"
+		return "Backup in corso."
 	case app.StatusError:
-		return "Serve attenzione"
+		return "Serve attenzione."
 	case app.StatusSetup:
-		return "Da configurare"
+		return "Da configurare."
 	}
-	return "Al sicuro"
+	return "Al sicuro."
 }

@@ -97,10 +97,19 @@ func (u *ui) buildWindow() error {
 	}
 	body = append(body, u.footer())
 
+	var winFont Font
+	icon := u.appIcon
+	if u.th.ident {
+		winFont = Font{Family: fontBody, PointSize: 10}
+		if u.logoIcon != nil {
+			icon = u.logoIcon
+		}
+	}
 	err := MainWindow{
 		AssignTo:   &u.mw,
 		Title:      platform.AppName,
-		Icon:       u.appIcon,
+		Icon:       icon,
+		Font:       winFont,
 		Background: bg,
 		Size:       Size{Width: 1000, Height: 700},
 		MinSize:    Size{Width: 760, Height: 540},
@@ -132,14 +141,16 @@ func (u *ui) sidebar() []Widget {
 		return []Widget{u.navWidget(u.nav)}
 	}
 	return []Widget{
-		Composite{Layout: HBox{Margins: Margins{Left: 18, Top: 14, Right: 8, Bottom: 18}}, Children: []Widget{
-			Composite{MinSize: Size{Width: 170}, Layout: VBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{
-				Label{Text: "Rondo", Font: Font{Family: "Bahnschrift SemiBold", PointSize: 20}, TextColor: u.th.navText},
-				Label{Text: "Backup cifrato", Font: Font{Family: "Bahnschrift Light", PointSize: 10}, TextColor: u.th.accent},
+		// Logo e nome come nell'intestazione di rondochat.com.
+		Composite{MaxSize: Size{Height: 80}, Layout: HBox{Margins: Margins{Left: 14, Top: 12, Right: 8, Bottom: 22}, Spacing: 10}, Children: []Widget{
+			ImageView{Image: u.logo, Mode: ImageViewModeZoom, MinSize: Size{Width: 40, Height: 40}, MaxSize: Size{Width: 40, Height: 40}},
+			Composite{MinSize: Size{Width: 140}, Layout: VBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{
+				Label{Text: "Rondo Backup", Font: Font{Family: fontBody, PointSize: 15, Bold: true}, TextColor: u.th.navText},
+				Label{Text: "Backup cifrato", Font: Font{Family: fontBody, PointSize: 9}, TextColor: u.th.accent},
 			}},
 			HSpacer{},
 		}},
-		u.navWidget(u.nav),
+		Composite{StretchFactor: 100, Layout: VBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{u.navWidget(u.nav)}},
 	}
 }
 
