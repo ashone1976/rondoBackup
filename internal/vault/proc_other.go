@@ -18,3 +18,8 @@ func isMounted(point string) bool {
 	}
 	return a.Dev != b.Dev
 }
+
+func bindToParent(cmd *exec.Cmd) {}
+
+// KillStray serve solo su Windows.
+func KillStray(bin string) int { return 0 }

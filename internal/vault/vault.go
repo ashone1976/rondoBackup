@@ -301,6 +301,7 @@ func (r *Rclone) Mount(s *Secret, opt MountOptions) (*Mount, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	bindToParent(cmd)
 	m.cmd = cmd
 	go func() {
 		m.waitErr = cmd.Wait()
