@@ -49,7 +49,6 @@ func onReady(a *app.App, openPanel, openVault func()) {
 	mUnlock.Hide()
 	mLock.Hide()
 	systray.AddSeparator()
-	mLog := systray.AddMenuItem("Apri cartella registro", "")
 	mQuit := systray.AddMenuItem("Esci", "Chiudi RondoBackup (i backup pianificati non verranno eseguiti)")
 
 	show := func(m *systray.MenuItem, on bool) {
@@ -79,7 +78,6 @@ func onReady(a *app.App, openPanel, openVault func()) {
 		for _, m := range []*systray.MenuItem{mRunAll, mCancel} {
 			show(m, a.View() != app.ViewLocked)
 		}
-		show(mLog, a.LogDir() != "")
 		vs := a.VaultStatus()
 		switch {
 		case !vs.Configured:
@@ -109,10 +107,6 @@ func onReady(a *app.App, openPanel, openVault func()) {
 				openVault()
 			case <-mLock.ClickedCh:
 				go a.VaultLock()
-			case <-mLog.ClickedCh:
-				if dir := a.LogDir(); dir != "" {
-					_ = platform.OpenFolder(dir)
-				}
 			case <-mQuit.ClickedCh:
 				mQuit.Disable()
 				go func() {

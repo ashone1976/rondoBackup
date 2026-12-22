@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,14 +14,6 @@ import (
 	"rondobackup/internal/secret"
 	"rondobackup/internal/sshsetup"
 )
-
-func readJSON(path string, v any) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(data, v)
-}
 
 // cleanStorage sistema e controlla i dati della destinazione.
 func cleanStorage(in config.Storage) (config.Storage, error) {

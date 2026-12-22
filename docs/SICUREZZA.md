@@ -15,7 +15,7 @@ Obiettivo: nessuno tranne il proprietario del kit di recupero può leggere i bac
 - La chiave della cartella è **casuale a 2×256 bit**, non derivata dal codice: chi copia i file dal server non ha un codice da indovinare.
 - Sul PC la chiave è salvata cifrata con **AES-256-GCM** usando una chiave derivata dal codice con **Argon2id** (128 MiB, 4 passaggi), e poi ancora con **DPAPI**. Il codice non viene mai salvato.
 - Codice errato: l'autenticazione GCM fallisce, l'unità non si monta e l'app non mostra i dati veri. Dopo 3 errori la verifica rallenta, fino a 20 s per tentativo; il contatore sopravvive al riavvio dell'app.
-- Limite: il codice protegge l'app e la chiave dell'unità, non i file di RondoBackup sul disco. `config.json` (nomi dei lavori, cartelle, indirizzo del server) e il registro restano leggibili da chi usa lo stesso account di Windows, che può anche decifrare la password del repository protetta con DPAPI.
+- Limite: il codice protegge ciò che mostra l'app. I file sul disco sono cifrati (vedi sotto) ma l'app deve poterli leggere senza codice, per i backup pianificati: un esperto che esegue programmi nello stesso account di Windows può quindi decifrarli, password del repository compresa.
 - La chiave passa a rclone solo tramite variabili d'ambiente del processo figlio (nessun file di configurazione su disco).
 - Il **kit di recupero dell'unità** (mostrato solo inserendo il codice) contiene le due chiavi e i comandi rclone per riaprire i file da qualsiasi PC, anche senza RondoBackup.
 - Limite: mentre l'unità è sbloccata, i file aperti di recente stanno in chiaro nella cache locale (`%LOCALAPPDATA%\RondoBackup\vault-cache`), che viene cancellata alla chiusura. Se il PC si spegne di colpo la cache resta fino al successivo sblocco e blocco. Per proteggere anche questo caso attivare BitLocker sul disco del PC.
@@ -24,6 +24,9 @@ Obiettivo: nessuno tranne il proprietario del kit di recupero può leggere i bac
 ## Password sul PC (DPAPI)
 
 - La password del repository e quella SMTP sono salvate nel file di configurazione **cifrate con DPAPI** di Windows, legate all'account utente: copiare `config.json` su un altro PC o leggerlo da un altro utente non permette di recuperarle.
+- L'intera configurazione (`config.json`), lo stato dei lavori (`state.json`) e il registro sono cifrati allo stesso modo: aprendo i file non si leggono nomi dei lavori, cartelle o indirizzo del server. In `ssh\known_hosts` il server compare solo come impronta. I file in chiaro delle versioni precedenti vengono convertiti al primo avvio; le versioni fino alla 0.4.3 non leggono quelli nuovi.
+- Limite: mentre un backup o l'unità sono in funzione, l'indirizzo del server compare nella riga di comando dei processi `restic` e `ssh`.
+- Limite: reimpostare la password di Windows da un altro account (non cambiarla) rende illeggibili i dati protetti da DPAPI: per ripartire servono i kit di recupero.
 - Il **kit di recupero** è l'unica copia leggibile della password. Va stampato e conservato lontano dal PC. Se si perde il kit **e** il PC, i backup non sono più recuperabili da nessuno.
 
 ## Trasporto (SSH/SFTP)

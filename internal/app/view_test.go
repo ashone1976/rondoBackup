@@ -74,9 +74,11 @@ func dump(t *testing.T, a *App, code string) string {
 	pub, _ := a.PublicKey()
 	fp, _ := a.ProbeHostKey()
 	vkit, _ := a.VaultKit(code)
-	b, _ := json.Marshal([]any{a.Config(), st, run, s, msg, snaps, nodes, log, kit, pub, fp, vkit, a.LogDir(), a.DataDir(), a.VaultStatus(), a.ExistingPublicKey()})
+	b, _ := json.Marshal([]any{a.Config(), st, run, s, msg, snaps, nodes, log, kit, pub, fp, vkit, a.DataDir(), a.VaultStatus(), a.ExistingPublicKey()})
 	return string(b)
 }
+
+func logFile(a *App) string { return filepath.Join(a.dataDir, "logs", "rondobackup.log") }
 
 func noLeak(t *testing.T, out string) {
 	t.Helper()
@@ -94,7 +96,7 @@ func TestLockedAndWrongCodeHideRealData(t *testing.T) {
 	}
 	noLeak(t, dump(t, a, ""))
 
-	logBefore, _ := os.ReadFile(a.logPath())
+	logBefore, _ := os.ReadFile(logFile(a))
 	if err := a.VaultUnlock("sbagliato"); err != nil {
 		t.Fatalf("il codice errato non deve dare errore: %v", err)
 	}
@@ -107,7 +109,7 @@ func TestLockedAndWrongCodeHideRealData(t *testing.T) {
 	if vs.Mounted || vs.Busy != "" || vs.Error == "" || a.mount != nil || vs.Drive != "S" {
 		t.Errorf("l'unità non deve risultare montata: %+v", vs)
 	}
-	if logAfter, _ := os.ReadFile(a.logPath()); string(logAfter) != string(logBefore) {
+	if logAfter, _ := os.ReadFile(logFile(a)); string(logAfter) != string(logBefore) {
 		t.Error("l'accesso finto ha lasciato tracce nel registro")
 	}
 	// Solo il codice usato per entrare è accettato, mai quello vero.
@@ -242,4 +244,47 @@ func TestUnlockDelayGrows(t *testing.T) {
 	if unlockDelay(2) != 0 || unlockDelay(3) != 2*time.Second || unlockDelay(50) != 20*time.Second {
 		t.Error("ritardo inatteso", unlockDelay(3), unlockDelay(50))
 	}
+}
+
+// Nessun file nella cartella dei dati deve contenere valori veri, neanche
+// quelli lasciati in chiaro da una versione precedente.
+func TestNothingReadableOnDisk(t *testing.T) {
+	a := lockedApp(t)
+	dir := a.dataDir
+	cfg, st := a.store.Get(), a.state
+	plain := func(name string, v any) {
+		b, _ := json.Marshal(v)
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plain("config.json", cfg)
+	plain("state.json", st)
+	_ = os.WriteFile(logFile(a), []byte("PazientiVeri vecchio\n"), 0o600)
+	_ = os.WriteFile(logFile(a)+".1", []byte("PazientiVeri vecchissimo\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, "ssh"), 0o700)
+	key, _ := randomKey("")
+	_ = os.WriteFile(a.knownHosts, []byte("[u999999.your-storagebox.de]:23 "+key+"\n"), 0o600)
+
+	b, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.store.Get().Jobs[0].Name != "PazientiVeri" || b.state.Jobs["aaaa"].LastMessage != "errore-vero" {
+		t.Error("dati persi nella conversione")
+	}
+	if log, _ := b.logOut.Text(); !strings.HasPrefix(log, "PazientiVeri vecchio\n") {
+		t.Errorf("registro perso: %q", log)
+	}
+	_ = filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() {
+			raw, _ := os.ReadFile(p)
+			for _, x := range append(segreti, "PazientiVeri") {
+				if strings.Contains(string(raw), x) {
+					t.Errorf("%s contiene %q", filepath.Base(p), x)
+				}
+			}
+		}
+		return nil
+	})
 }
