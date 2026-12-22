@@ -46,6 +46,9 @@ func (m *jobModel) Value(row, col int) interface{} {
 type overview struct {
 	statusImg *walk.ImageView
 	statusLbl *walk.Label
+	dial      *dial
+	bandLine1 *walk.Label
+	bandLine2 *walk.Label
 	setupLbl  *walk.Label
 
 	updBox *walk.Composite
@@ -75,19 +78,13 @@ type overview struct {
 func (u *ui) overviewWidgets() []Widget {
 	o := &u.ov
 	o.model = &jobModel{}
-	w := u.pageTitle("Panoramica")
+	var w []Widget
+	if u.th.ident {
+		w = []Widget{u.bandWidgets()}
+	} else {
+		w = append(u.pageTitle("Panoramica"), u.statusCard())
+	}
 	return append(w,
-		u.card("", nil, true, 0,
-			Composite{Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
-				ImageView{AssignTo: &o.statusImg, MinSize: Size{Width: 32, Height: 32}, MaxSize: Size{Width: 32, Height: 32}, Mode: ImageViewModeShrink},
-				Composite{Layout: VBox{MarginsZero: true, Spacing: 2}, Children: []Widget{
-					Label{AssignTo: &o.statusLbl, Font: Font{Family: "Segoe UI Semibold", PointSize: 12}},
-					Label{AssignTo: &o.setupLbl, Visible: false, TextColor: walk.RGB(0xA0, 0x50, 0x00)},
-				}},
-				HSpacer{},
-			}},
-		),
-
 		u.card("Aggiornamento disponibile", &o.updBox, false, 0,
 			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
 				Label{AssignTo: &o.updLbl},
@@ -161,16 +158,32 @@ func (u *ui) overviewWidgets() []Widget {
 	)
 }
 
+func (u *ui) statusCard() Widget {
+	o := &u.ov
+	return u.card("", nil, true, 0,
+		Composite{Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
+			ImageView{AssignTo: &o.statusImg, MinSize: Size{Width: 32, Height: 32}, MaxSize: Size{Width: 32, Height: 32}, Mode: ImageViewModeShrink},
+			Composite{Layout: VBox{MarginsZero: true, Spacing: 2}, Children: []Widget{
+				Label{AssignTo: &o.statusLbl, Font: Font{Family: "Segoe UI Semibold", PointSize: 12}},
+				Label{AssignTo: &o.setupLbl, Visible: false, TextColor: walk.RGB(0xA0, 0x50, 0x00)},
+			}},
+			HSpacer{},
+		}},
+	)
+}
+
 func (u *ui) refreshOverview(st app.Status, msg string) {
 	o := &u.ov
 	if o.statusLbl == nil || o.statusLbl.IsDisposed() {
 		return
 	}
 	now := time.Now()
-	if ic := u.icons[st]; ic != nil {
+	if ic := u.icons[st]; ic != nil && o.statusImg != nil {
 		_ = o.statusImg.SetImage(ic)
 	}
-	_ = o.statusLbl.SetText(msg)
+	if o.dial == nil {
+		_ = o.statusLbl.SetText(msg)
+	}
 	if err := u.a.Ready(); err != nil {
 		_ = o.setupLbl.SetText("Da completare: " + err.Error())
 		o.setupLbl.SetVisible(true)
@@ -240,6 +253,9 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 
 	cfg := u.a.Store.Get()
 	rows := make([]jobRow, 0, len(cfg.Jobs))
+	var codes []string
+	var lastOK, nextT time.Time
+	var nextName string
 	for _, j := range cfg.Jobs {
 		r := jobRow{id: j.ID, name: j.Name}
 		js := state.Jobs[j.ID]
@@ -264,6 +280,9 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 				ref = js.LastRun
 			}
 			if n := schedule.Next(j.Schedule, ref); !n.IsZero() {
+				if nextT.IsZero() || n.Before(nextT) {
+					nextT, nextName = n, j.Name
+				}
 				if n.Before(now) {
 					r.next = "appena possibile"
 				} else {
@@ -274,7 +293,32 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 		if run != nil && run.JobID == j.ID {
 			r.status, r.statusCode = "In corso", "running"
 		}
+		if js != nil && js.LastSuccess.After(lastOK) {
+			lastOK = js.LastSuccess
+		}
+		if j.Enabled {
+			codes = append(codes, r.statusCode)
+		}
 		rows = append(rows, r)
+	}
+	if o.dial != nil {
+		o.dial.set(codes, run != nil)
+		_ = o.statusLbl.SetText(bandHeadline(st))
+		line1 := "Nessun backup completato finora"
+		if !lastOK.IsZero() {
+			line1 = "Ultimo backup riuscito " + When(lastOK, now)
+		}
+		line2 := ""
+		switch {
+		case st == app.StatusError || st == app.StatusRunning:
+			line2 = msg
+		case !nextT.IsZero() && nextT.After(now):
+			line2 = "Prossimo: " + nextName + ", " + When(nextT, now)
+		case !nextT.IsZero():
+			line2 = "Prossimo: " + nextName + ", appena possibile"
+		}
+		_ = o.bandLine1.SetText(line1)
+		_ = o.bandLine2.SetText(line2)
 	}
 	if !sameRows(o.model.rows, rows) {
 		sel := o.jobs.CurrentIndex()

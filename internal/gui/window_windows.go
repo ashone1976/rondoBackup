@@ -36,6 +36,9 @@ func (u *ui) makeSections() {
 }
 
 func (u *ui) pageLayout() Layout {
+	if u.th.ident {
+		return VBox{Margins: Margins{Left: 32, Top: 24, Right: 32, Bottom: 12}, Spacing: 16}
+	}
 	if u.th.cards {
 		return VBox{Margins: Margins{Left: 24, Top: 18, Right: 24, Bottom: 12}, Spacing: 12}
 	}
@@ -86,9 +89,7 @@ func (u *ui) buildWindow() error {
 					MinSize:    Size{Width: 220},
 					MaxSize:    Size{Width: 220, Height: 100000},
 					Layout:     VBox{Margins: Margins{Left: 4, Top: 8, Right: 0, Bottom: 4}},
-					Children: []Widget{
-						u.navWidget(u.nav),
-					},
+					Children:   u.sidebar(),
 				},
 				Composite{AssignTo: &u.pageCom, Background: bg, StretchFactor: 100, Layout: HBox{MarginsZero: true, SpacingZero: true}},
 			},
@@ -123,6 +124,23 @@ func (u *ui) buildWindow() error {
 		}
 	})
 	return nil
+}
+
+// sidebar restituisce il contenuto della colonna del menu.
+func (u *ui) sidebar() []Widget {
+	if !u.th.ident {
+		return []Widget{u.navWidget(u.nav)}
+	}
+	return []Widget{
+		Composite{Layout: HBox{Margins: Margins{Left: 18, Top: 14, Right: 8, Bottom: 18}}, Children: []Widget{
+			Composite{MinSize: Size{Width: 170}, Layout: VBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{
+				Label{Text: "Rondo", Font: Font{Family: "Bahnschrift SemiBold", PointSize: 20}, TextColor: u.th.navText},
+				Label{Text: "Backup cifrato", Font: Font{Family: "Bahnschrift Light", PointSize: 10}, TextColor: u.th.accent},
+			}},
+			HSpacer{},
+		}},
+		u.navWidget(u.nav),
+	}
 }
 
 // footer è la riga in fondo alla finestra con versione e scelta dello stile.

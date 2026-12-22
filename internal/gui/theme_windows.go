@@ -17,9 +17,19 @@ type theme struct {
 	cards bool
 
 	bg, navBg, cardBg, accent, text, muted, line walk.Color
+	// navText e navMuted: colori del testo nel menu (chiari su fondo scuro).
+	navText, navMuted walk.Color
+	// ident: identità "Caveau" (fascia di stato con quadrante, titoli Bahnschrift).
+	ident bool
 }
 
 var themes = []*theme{
+	{
+		id: "caveau", label: "Caveau", nav: "side", cards: true, ident: true,
+		bg: walk.RGB(0xF1, 0xF3, 0xF2), navBg: walk.RGB(0x0F, 0x4C, 0x5C), cardBg: walk.RGB(0x0A, 0x37, 0x42),
+		accent: walk.RGB(0xC9, 0xA0, 0x4A), text: walk.RGB(0x1B, 0x25, 0x28), muted: walk.RGB(0x5A, 0x6B, 0x70), line: walk.RGB(0xD5, 0xDC, 0xDD),
+		navText: walk.RGB(0xFF, 0xFF, 0xFF), navMuted: walk.RGB(0x9F, 0xBD, 0xC4),
+	},
 	{
 		id: "moderno", label: "Moderno (menu a sinistra)", nav: "side", cards: true,
 		bg: walk.RGB(0xF3, 0xF3, 0xF3), navBg: walk.RGB(0xF3, 0xF3, 0xF3), cardBg: walk.RGB(0xFF, 0xFF, 0xFF),
@@ -69,6 +79,18 @@ func (u *ui) card(title string, assign **walk.Composite, visible bool, stretch i
 			},
 		}
 	}
+	if u.th.ident {
+		all := []Widget{}
+		if title != "" {
+			all = append(all, Label{Text: title, Font: Font{Family: "Bahnschrift SemiBold", PointSize: 13}, TextColor: u.th.text})
+		}
+		all = append(all, children...)
+		return Composite{
+			AssignTo: assign, Visible: visible, StretchFactor: stretch,
+			Layout:   VBox{Margins: Margins{Top: 6, Bottom: 6}, Spacing: 8},
+			Children: all,
+		}
+	}
 	all := []Widget{}
 	if title != "" {
 		all = append(all, Label{Text: title, Font: Font{Family: "Segoe UI Semibold", PointSize: 10}, TextColor: u.th.text})
@@ -86,6 +108,9 @@ func (u *ui) card(title string, assign **walk.Composite, visible bool, stretch i
 func (u *ui) pageTitle(text string) []Widget {
 	if !u.th.cards {
 		return nil
+	}
+	if u.th.ident {
+		return []Widget{Label{Text: text, Font: Font{Family: "Bahnschrift SemiBold", PointSize: 22}, TextColor: u.th.text, MinSize: Size{Height: 44}}}
 	}
 	return []Widget{Label{Text: text, Font: Font{Family: "Segoe UI Semibold", PointSize: 18}, TextColor: u.th.text, MinSize: Size{Height: 40}}}
 }
@@ -114,6 +139,10 @@ const (
 func (u *ui) navWidget(nb *navBar) Widget {
 	nb.font, _ = walk.NewFont("Segoe UI", 10, 0)
 	nb.fontSel, _ = walk.NewFont("Segoe UI Semibold", 10, 0)
+	if nb.th.ident {
+		nb.font, _ = walk.NewFont("Bahnschrift", 11, 0)
+		nb.fontSel, _ = walk.NewFont("Bahnschrift SemiBold", 11, 0)
+	}
 	gsize := 12
 	if !nb.vertical {
 		nb.font, _ = walk.NewFont("Segoe UI", 9, 0)
@@ -203,6 +232,12 @@ func (nb *navBar) paint(c *walk.Canvas, _ walk.Rectangle) error {
 		r := nb.itemRect(i)
 		selected := i == nb.sel
 		font, color := nb.font, nb.th.text
+		if nb.th.ident {
+			color = nb.th.navMuted
+			if selected {
+				color = nb.th.navText
+			}
+		}
 		if selected {
 			font = nb.fontSel
 		}
@@ -212,6 +247,9 @@ func (nb *navBar) paint(c *walk.Canvas, _ walk.Rectangle) error {
 				_ = c.FillRoundedRectanglePixels(acc, walk.Rectangle{X: r.X + nb.px(2), Y: r.Y + r.Height/2 - nb.px(8), Width: nb.px(3), Height: nb.px(16)}, walk.Size{Width: nb.px(3), Height: nb.px(3)})
 			}
 			gc := nb.th.muted
+			if nb.th.ident {
+				gc = nb.th.navMuted
+			}
 			if selected {
 				gc = nb.th.accent
 			}
