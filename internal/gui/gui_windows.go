@@ -35,15 +35,18 @@ type ui struct {
 	mw   *walk.MainWindow
 	ni   *walk.NotifyIcon
 
-	icons     map[app.Status]*walk.Icon
-	appIcon   *walk.Icon
-	logo      *walk.Bitmap
-	logoIcon  *walk.Icon
-	bold      *walk.Font
-	title     *walk.Font
-	quitting  bool
-	shownOnce bool
-	lastSt    app.Status
+	icons    map[app.Status]*walk.Icon
+	appIcon  *walk.Icon
+	logo     *walk.Bitmap
+	logoIcon *walk.Icon
+	vaultDlg *walk.Dialog
+	// showAfterDlg: aprire la finestra principale appena si chiude quella del codice.
+	showAfterDlg bool
+	bold         *walk.Font
+	title        *walk.Font
+	quitting     bool
+	shownOnce    bool
+	lastSt       app.Status
 
 	ov       overview
 	th       *theme

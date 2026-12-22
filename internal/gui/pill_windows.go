@@ -49,26 +49,19 @@ func (p *pill) setEnabled(on bool) {
 
 func (p *pill) paint(c *walk.Canvas, _ walk.Rectangle) error {
 	b := p.cw.ClientBoundsPixels()
-	back, _ := walk.NewSolidColorBrush(rondoVerde)
-	defer back.Dispose()
-	_ = c.FillRectanglePixels(back, walk.Rectangle{Width: b.Width, Height: b.Height})
-	fg := p.fg
+	g := newAA(b.Width, b.Height, rondoVerde)
+	w, h := float64(b.Width), float64(b.Height)
 	if p.outlined {
-		pen, err := walk.NewGeometricPen(walk.PenSolid|walk.PenInsideFrame, walk.IntFrom96DPI(2, c.DPI()), mustBrush(p.fg))
-		if err == nil {
-			_ = c.DrawRoundedRectanglePixels(pen, walk.Rectangle{X: 1, Y: 1, Width: b.Width - 2, Height: b.Height - 2}, walk.Size{Width: b.Height, Height: b.Height})
-			pen.Dispose()
-		}
+		g.roundRectOutline(p.fg, rondoVerde, 0.5, 0.5, w-1, h-1, h/2, float64(walk.IntFrom96DPI(2, c.DPI())))
 	} else {
 		bg := p.bg
 		if !p.enabled {
 			bg = rondoTesto
 		}
-		br, _ := walk.NewSolidColorBrush(bg)
-		defer br.Dispose()
-		_ = c.FillRoundedRectanglePixels(br, walk.Rectangle{Width: b.Width, Height: b.Height}, walk.Size{Width: b.Height, Height: b.Height})
+		g.roundRect(bg, 0, 0, w, h, h/2)
 	}
-	_ = c.DrawTextPixels(p.text, p.font, fg, walk.Rectangle{Width: b.Width, Height: b.Height}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
+	g.blit(c, 0, 0)
+	_ = c.DrawTextPixels(p.text, p.font, p.fg, walk.Rectangle{Width: b.Width, Height: b.Height}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
 	return nil
 }
 

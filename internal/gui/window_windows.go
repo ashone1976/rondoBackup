@@ -151,7 +151,7 @@ func (u *ui) sidebar() []Widget {
 	return []Widget{
 		// Logo e nome come nell'intestazione di rondochat.com.
 		Composite{MaxSize: Size{Height: 80}, Layout: HBox{Margins: Margins{Left: 14, Top: 12, Right: 8, Bottom: 22}, Spacing: 10}, Children: []Widget{
-			ImageView{Image: u.logo, Mode: ImageViewModeZoom, MinSize: Size{Width: 40, Height: 40}, MaxSize: Size{Width: 40, Height: 40}},
+			logoWidget(40, u.th.navBg),
 			Composite{MinSize: Size{Width: 140}, Layout: VBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{
 				Label{Text: "Rondo Backup", Font: Font{Family: fontBody, PointSize: 15, Bold: true}, TextColor: u.th.navText},
 				Label{Text: "Backup cifrato", Font: Font{Family: fontBody, PointSize: 9}, TextColor: u.th.accent},
@@ -287,6 +287,15 @@ func (u *ui) webWidgets(title, tab, desc string) func() []Widget {
 }
 
 func (u *ui) showWindow() {
+	if u.vaultDlg != nil {
+		// Con la finestra del codice aperta la finestra principale non si
+		// dispone bene: prima si chiude il codice, poi si apre il resto.
+		u.showAfterDlg = true
+		win.ShowWindow(u.vaultDlg.Handle(), win.SW_SHOWNORMAL)
+		u.vaultDlg.BringToTop()
+		win.SetForegroundWindow(u.vaultDlg.Handle())
+		return
+	}
 	u.refresh()
 	if !u.shownOnce {
 		u.shownOnce = true

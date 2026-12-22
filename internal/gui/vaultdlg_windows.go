@@ -9,6 +9,8 @@ import (
 	"github.com/tailscale/walk"
 	. "github.com/tailscale/walk/declarative"
 
+	"github.com/tailscale/win"
+
 	"rondobackup/internal/platform"
 )
 
@@ -27,6 +29,8 @@ func (u *ui) askVaultCode() {
 		code     *walk.LineEdit
 		msg      *walk.Label
 		unlocked bool
+		// Bottoni invisibili: servono solo perché Invio e Esc funzionino.
+		enterBtn, escBtn *walk.PushButton
 	)
 	okBtn := &pill{text: "Sblocca", fg: rondoBianco, bg: rondoNotte}
 	cancel := &pill{text: "Non ora", fg: rondoNotte, outlined: true}
@@ -93,19 +97,21 @@ func (u *ui) askVaultCode() {
 
 	ring := &lockRing{drive: drive}
 	err := Dialog{
-		AssignTo:   &dlg,
-		Title:      platform.AppName + " – Unità cifrata",
-		Icon:       u.logoIcon,
-		Background: SolidColorBrush{Color: rondoVerde},
-		Font:       Font{Family: fontBody, PointSize: 10},
-		MinSize:    Size{Width: 680, Height: 390},
-		Layout:     HBox{MarginsZero: true, SpacingZero: true},
+		AssignTo:      &dlg,
+		DefaultButton: &enterBtn,
+		CancelButton:  &escBtn,
+		Title:         platform.AppName + " – Unità cifrata",
+		Icon:          u.logoIcon,
+		Background:    SolidColorBrush{Color: rondoVerde},
+		Font:          Font{Family: fontBody, PointSize: 10},
+		MinSize:       Size{Width: 680, Height: 390},
+		Layout:        HBox{MarginsZero: true, SpacingZero: true},
 		Children: []Widget{
 			Composite{
 				Layout: VBox{Margins: Margins{Left: 34, Top: 26, Right: 10, Bottom: 26}, Spacing: 10},
 				Children: []Widget{
 					Composite{Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
-						ImageView{Image: u.logo, Mode: ImageViewModeZoom, MinSize: Size{Width: 32, Height: 32}, MaxSize: Size{Width: 32, Height: 32}},
+						logoWidget(32, rondoVerde),
 						Label{Text: "Rondo Backup", Font: Font{Family: fontBody, PointSize: 13, Bold: true}, TextColor: rondoNotte},
 						HSpacer{},
 					}},
@@ -116,20 +122,14 @@ func (u *ui) askVaultCode() {
 						AssignTo: &code, PasswordMode: true,
 						Font:    Font{Family: fontBody, PointSize: 14},
 						MinSize: Size{Width: 300}, MaxSize: Size{Width: 340},
-						OnKeyPress: func(k walk.Key) {
-							switch k {
-							case walk.KeyReturn:
-								try()
-							case walk.KeyEscape:
-								cancel.onClick()
-							}
-						},
 					},
 					Label{AssignTo: &msg, Text: " ", MinSize: Size{Width: 300, Height: 36}, TextColor: rondoNotte},
 					Composite{Layout: HBox{MarginsZero: true, Spacing: 12}, Children: []Widget{
 						okBtn.widget(130),
 						cancel.widget(120),
 						HSpacer{},
+						PushButton{AssignTo: &enterBtn, Visible: false, OnClicked: try},
+						PushButton{AssignTo: &escBtn, Visible: false, OnClicked: func() { cancel.onClick() }},
 					}},
 					VSpacer{},
 				},
@@ -141,13 +141,24 @@ func (u *ui) askVaultCode() {
 		u.a.Logger.Printf("finestra del codice: %v", err)
 		return
 	}
+	// Visible: false non basta mentre la finestra non è ancora mostrata.
+	for _, b := range []*walk.PushButton{enterBtn, escBtn} {
+		win.ShowWindow(b.Handle(), win.SW_HIDE)
+	}
 	if u.dialogOwner() == nil {
 		dlg.Starting().Attach(func() { centerOnScreen(dlg) })
 	}
 	code.SetFocus()
+	u.vaultDlg = dlg
+	defer func() { u.vaultDlg = nil }()
 	dlg.Run()
+	u.vaultDlg = nil
 	_ = unlocked
 	u.refresh()
+	if u.showAfterDlg {
+		u.showAfterDlg = false
+		u.showWindow()
+	}
 }
 
 // lockRing è il cerchio a destra della finestra del codice, tagliato dal
@@ -175,21 +186,13 @@ func (r *lockRing) widget() Widget {
 func (r *lockRing) paint(c *walk.Canvas, _ walk.Rectangle) error {
 	b := r.cw.ClientBoundsPixels()
 	px := func(v float64) float64 { return v * float64(c.DPI()) / 96 }
-	fill := func(col walk.Color, x, y, rad float64) {
-		br, err := walk.NewSolidColorBrush(col)
-		if err != nil {
-			return
-		}
-		defer br.Dispose()
-		_ = c.FillEllipsePixels(br, walk.Rectangle{X: int(x - rad), Y: int(y - rad), Width: int(2 * rad), Height: int(2 * rad)})
-	}
-	fill(rondoVerde, float64(b.Width)/2, float64(b.Height)/2, float64(b.Width+b.Height))
+	g := newAA(b.Width, b.Height, rondoVerde)
 
 	cx, cy := float64(b.Width)-px(40), float64(b.Height)/2
 	outer := px(165)
 	ring := px(56)
-	fill(rondoNotte, cx, cy, outer)
-	fill(rondoVerde, cx, cy, outer-ring)
+	g.circle(rondoNotte, cx, cy, outer)
+	g.circle(rondoVerde, cx, cy, outer-ring)
 	mid := outer - ring/2
 	// Angoli sullo schermo (0 = destra, 90 = in basso): il centro del cerchio
 	// è vicino al bordo destro, quindi i posti visibili sono a sinistra.
@@ -202,17 +205,15 @@ func (r *lockRing) paint(c *walk.Canvas, _ walk.Rectangle) error {
 		col walk.Color
 	}{{272, rondoBianco}, {228, rondoGiallo}, {138, rondoLilla}, {95, rondoCorallo}} {
 		x, y := at(s.deg)
-		fill(s.col, x, y, px(26))
+		g.circle(s.col, x, y, px(26))
 	}
 	// Il posto libero: un tondo tratteggiato con il punto di domanda.
 	qx, qy := at(183)
-	fill(rondoVerde, qx, qy, px(30))
-	if pen, err := walk.NewGeometricPen(walk.PenDash|walk.PenCapFlat, int(px(3)), mustBrush(rondoNotte)); err == nil {
-		_ = c.DrawEllipsePixels(pen, walk.Rectangle{X: int(qx - px(26)), Y: int(qy - px(26)), Width: int(px(52)), Height: int(px(52))})
-		pen.Dispose()
-	}
-	_ = c.DrawTextPixels("?", r.seat, rondoNotte, walk.Rectangle{X: int(qx - px(26)), Y: int(qy - px(26)), Width: int(px(52)), Height: int(px(52))}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
+	g.circle(rondoVerde, qx, qy, px(30))
+	g.dashedRing(rondoNotte, qx, qy, px(26), px(2.5), 14)
+	g.blit(c, 0, 0)
 
+	_ = c.DrawTextPixels("?", r.seat, rondoNotte, walk.Rectangle{X: int(qx - px(26)), Y: int(qy - px(26)), Width: int(px(52)), Height: int(px(52))}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
 	_ = c.DrawTextPixels(r.drive, r.big, rondoNotte, walk.Rectangle{X: int(cx - outer + ring), Y: int(cy - px(30)), Width: int(2 * (outer - ring)), Height: int(px(60))}, walk.TextSingleLine|walk.TextCenter|walk.TextVCenter)
 	return nil
 }

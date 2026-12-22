@@ -230,9 +230,20 @@ func (nb *navBar) select_(i int) {
 func (nb *navBar) paint(c *walk.Canvas, _ walk.Rectangle) error {
 	nb.dpi = c.DPI()
 	b := nb.cw.ClientBoundsPixels()
-	bg, _ := walk.NewSolidColorBrush(nb.th.navBg)
-	defer bg.Dispose()
-	_ = c.FillRectanglePixels(bg, walk.Rectangle{Width: b.Width, Height: b.Height})
+	smooth := nb.th.ident && nb.vertical
+	if smooth {
+		// Fondo e pillola con i bordi smussati.
+		g := newAA(b.Width, b.Height, nb.th.navBg)
+		if nb.sel >= 0 && nb.sel < len(nb.items) {
+			r := nb.itemRect(nb.sel)
+			g.roundRect(nb.th.cardBg, float64(r.X), float64(r.Y), float64(r.Width), float64(r.Height), float64(r.Height)/2)
+		}
+		g.blit(c, 0, 0)
+	} else {
+		bg, _ := walk.NewSolidColorBrush(nb.th.navBg)
+		defer bg.Dispose()
+		_ = c.FillRectanglePixels(bg, walk.Rectangle{Width: b.Width, Height: b.Height})
+	}
 	sel, _ := walk.NewSolidColorBrush(nb.th.cardBg)
 	defer sel.Dispose()
 	acc, _ := walk.NewSolidColorBrush(nb.th.accent)
@@ -258,8 +269,7 @@ func (nb *navBar) paint(c *walk.Canvas, _ walk.Rectangle) error {
 		}
 		if nb.vertical {
 			if selected && nb.th.ident {
-				// Pillola verde con testo notte, come i bottoni del sito.
-				_ = c.FillRoundedRectanglePixels(sel, r, walk.Size{Width: r.Height, Height: r.Height})
+				// Pillola verde (già disegnata) con testo notte, come i bottoni del sito.
 				color = nb.th.navBg
 			} else if selected {
 				_ = c.FillRoundedRectanglePixels(sel, r, walk.Size{Width: nb.px(8), Height: nb.px(8)})
