@@ -120,6 +120,14 @@ func (u *ui) buildWindow() error {
 	if err != nil {
 		return err
 	}
+	// MainWindow crea sempre una barra degli strumenti vuota che copre la
+	// parte alta della finestra: non la usiamo, quindi la nascondiamo.
+	if tb := u.mw.ToolBar(); tb != nil {
+		u.mw.SetToolBar(nil)
+		tb.Dispose()
+	}
+	// Anche il menu vuoto occuperebbe una riga.
+	win.SetMenu(u.mw.Handle(), 0)
 	if u.nav == nil || u.th.nav == "tabs" {
 		u.nav = nil
 	} else {

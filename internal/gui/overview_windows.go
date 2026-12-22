@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/tailscale/walk"
@@ -20,16 +21,25 @@ import (
 type jobRow struct {
 	id, name, status, last, next, added string
 	statusCode                          string
+	enabled                             bool
 }
 
 type jobModel struct {
 	walk.TableModelBase
 	rows []jobRow
+	// badge: prima colonna con il tondo numerato, come nel cerchio (stile Rondo).
+	badge bool
 }
 
 func (m *jobModel) RowCount() int { return len(m.rows) }
 func (m *jobModel) Value(row, col int) interface{} {
 	r := m.rows[row]
+	if m.badge {
+		if col == 0 {
+			return ""
+		}
+		col--
+	}
 	switch col {
 	case 0:
 		return r.name
@@ -77,7 +87,7 @@ type overview struct {
 
 func (u *ui) overviewWidgets() []Widget {
 	o := &u.ov
-	o.model = &jobModel{}
+	o.model = &jobModel{badge: u.th.ident}
 	var w []Widget
 	if u.th.ident {
 		w = []Widget{u.bandWidgets()}
@@ -117,15 +127,26 @@ func (u *ui) overviewWidgets() []Widget {
 				AssignTo:         &o.jobs,
 				Model:            o.model,
 				AlternatingRowBG: true,
-				Columns: []TableViewColumn{
+				Columns: append(badgeColumn(u.th.ident), []TableViewColumn{
 					{Title: "Lavoro", Width: 200},
 					{Title: "Ultimo esito", Width: 140},
 					{Title: "Ultimo backup", Width: 110},
 					{Title: "Prossimo", Width: 120},
 					{Title: "Dati aggiunti", Width: 100},
-				},
+				}...),
 				StyleCell: func(s *walk.CellStyle) {
-					if s.Col() != 1 || s.Row() >= len(o.model.rows) {
+					if s.Row() >= len(o.model.rows) {
+						return
+					}
+					col := s.Col()
+					if o.model.badge {
+						if col == 0 {
+							paintBadge(s, o.model.rows[s.Row()], s.Row()+1)
+							return
+						}
+						col--
+					}
+					if col != 1 {
 						return
 					}
 					switch o.model.rows[s.Row()].statusCode {
@@ -257,7 +278,7 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 	var lastOK, nextT time.Time
 	var nextName string
 	for _, j := range cfg.Jobs {
-		r := jobRow{id: j.ID, name: j.Name}
+		r := jobRow{id: j.ID, name: j.Name, enabled: j.Enabled}
 		js := state.Jobs[j.ID]
 		if js != nil {
 			r.statusCode = js.LastStatus
@@ -297,7 +318,7 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 			lastOK = js.LastSuccess
 		}
 		if j.Enabled {
-			codes, names = append(codes, r.statusCode), append(names, j.Name)
+			codes, names = append(codes, r.statusCode), append(names, strconv.Itoa(len(rows)+1))
 		}
 		rows = append(rows, r)
 	}
