@@ -79,7 +79,7 @@ func (u *ui) showKit(title, kit, fileName string) {
 		},
 	}.Create(u.mw)
 	if dlg != nil {
-		dlg.Run()
+		u.runDialog(dlg)
 	}
 }
 
@@ -90,7 +90,7 @@ func (u *ui) vaultWidgets() []Widget {
 	if !vs.Configured {
 		return u.vaultCreateWidgets()
 	}
-	vc := u.a.Store.Get().Vault
+	vc := u.a.Config().Vault
 	var (
 		state, info           *walk.Label
 		msg                   *walk.Label
@@ -283,7 +283,7 @@ func (u *ui) vaultCreateWidgets() []Widget {
 // ---------- Destinazione ----------
 
 func (u *ui) storageWidgets() []Widget {
-	st := u.a.Store.Get().Storage
+	st := u.a.Config().Storage
 	if st.Port == 0 {
 		st.Port = 23
 	}
@@ -316,7 +316,7 @@ func (u *ui) storageWidgets() []Widget {
 		})
 	})
 	showFP := func() {
-		cur := u.a.Store.Get().Storage.HostKeyFingerprint
+		cur := u.a.Config().Storage.HostKeyFingerprint
 		switch {
 		case probed != "" && probed != cur:
 			_ = fpLbl.SetText("Impronta letta: " + probed + "\r\nConfrontala con quella pubblicata da Hetzner, poi conferma.")
@@ -397,14 +397,14 @@ func (u *ui) storageWidgets() []Widget {
 	})
 	copyW, _ := u.button("Copia", false, func() { _ = walk.Clipboard().SetText(pub.Text()) })
 	showRepo := func() {
-		if u.a.Store.Get().Storage.Initialized {
+		if u.a.Config().Storage.Initialized {
 			_ = repoLbl.SetText("Repository collegato.")
 		} else {
 			_ = repoLbl.SetText("Nessun repository collegato.")
 		}
 	}
 	createW, createB = u.button("Crea un nuovo repository", true, func() {
-		if u.a.Store.Get().Storage.Initialized && walk.MsgBox(u.mw, platform.AppName, "C'è già un repository collegato. Crearne uno nuovo?", walk.MsgBoxYesNo|walk.MsgBoxIconWarning) != walk.DlgCmdYes {
+		if u.a.Config().Storage.Initialized && walk.MsgBox(u.mw, platform.AppName, "C'è già un repository collegato. Crearne uno nuovo?", walk.MsgBoxYesNo|walk.MsgBoxIconWarning) != walk.DlgCmdYes {
 			return
 		}
 		var kit string

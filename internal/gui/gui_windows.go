@@ -5,7 +5,6 @@ package gui
 import (
 	"bytes"
 	"image/png"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -40,8 +39,6 @@ type ui struct {
 	logo     *walk.Bitmap
 	logoIcon *walk.Icon
 	vaultDlg *walk.Dialog
-	// showAfterDlg: aprire la finestra principale appena si chiude quella del codice.
-	showAfterDlg bool
 	// pageInit e pageRefresh: caricamento iniziale e aggiornamento della
 	// pagina aperta (nil se la pagina non ne ha bisogno).
 	pageInit, pageRefresh func()
@@ -51,6 +48,10 @@ type ui struct {
 	trayHintShown         bool
 	shownOnce             bool
 	lastSt                app.Status
+	// view è la vista con cui è stata costruita la finestra; dialogs sono le
+	// finestre aperte sopra, da chiudere quando la vista cambia.
+	view    app.View
+	dialogs map[*walk.Dialog]bool
 
 	ov       overview
 	th       *theme
@@ -61,8 +62,8 @@ type ui struct {
 	curSec   *section
 	curPage  *walk.ScrollView
 
-	trayRunAll, trayCancel, trayUnlock, trayLock, trayStatus *walk.Action
-	vaultDlgOpen                                             bool
+	trayRunAll, trayCancel, trayUnlock, trayLock, trayStatus, trayLog *walk.Action
+	vaultDlgOpen                                                      bool
 }
 
 var (
@@ -77,11 +78,11 @@ func Run(a *app.App, opt Options) {
 		platform.MessageBox(platform.AppName, "Interfaccia non avviata: "+err.Error())
 		return
 	}
-	u := &ui{a: a, opt: opt, wapp: wapp, icons: map[app.Status]*walk.Icon{}, lastSt: -1}
+	u := &ui{a: a, opt: opt, wapp: wapp, icons: map[app.Status]*walk.Icon{}, lastSt: -1, view: a.View(), dialogs: map[*walk.Dialog]bool{}}
 	u.loadIcons()
 	loadBrandFonts()
 	u.logo, u.logoIcon = logoBitmap()
-	u.th = themeByID(a.Store.Get().UIStyle)
+	u.th = themeByID(a.Config().UIStyle)
 	u.bold, _ = walk.NewFont("Segoe UI", 9, walk.FontBold)
 	u.title, _ = walk.NewFont("Segoe UI", 12, walk.FontBold)
 
@@ -90,7 +91,7 @@ func Run(a *app.App, opt Options) {
 		return
 	}
 	if err := u.buildTray(); err != nil {
-		a.Logger.Printf("icona nella tray: %v", err)
+		a.Logf("icona nella tray: %v", err)
 	}
 	curMu.Lock()
 	cur = u
@@ -204,10 +205,14 @@ func (u *ui) buildTray() error {
 	u.trayRunAll = add("Esegui tutti i backup ora", u.runAll)
 	u.trayCancel = add("Interrompi operazione in corso", u.a.Cancel)
 	_ = menu.Add(walk.NewSeparatorAction())
-	u.trayUnlock = add("Sblocca unità cifrata…", u.askVaultCode)
-	u.trayLock = add("Blocca unità cifrata", func() { go u.a.VaultLock() })
+	u.trayUnlock = add("Sblocca…", u.askVaultCode)
+	u.trayLock = add("Blocca", func() { go u.a.VaultLock() })
 	_ = menu.Add(walk.NewSeparatorAction())
-	add("Apri cartella registro", func() { _ = platform.OpenFolder(filepath.Dir(u.a.LogPath())) })
+	u.trayLog = add("Apri cartella registro", func() {
+		if dir := u.a.LogDir(); dir != "" {
+			_ = platform.OpenFolder(dir)
+		}
+	})
 	add("Esci", u.confirmQuit)
 	return ni.SetVisible(true)
 }
@@ -218,10 +223,9 @@ func (u *ui) confirmQuit() {
 			return
 		}
 	}
-	u.a.Cancel()
 	_ = u.ni.SetToolTip(platform.AppName + " – chiusura in corso…")
 	go func() {
-		_ = u.a.VaultLock()
+		u.a.Shutdown()
 		Quit()
 	}()
 }
@@ -231,15 +235,7 @@ func (u *ui) runAll() {
 		u.errorBox(err)
 		return
 	}
-	go func() {
-		for _, j := range u.a.Store.Get().Jobs {
-			if j.Enabled {
-				if err := u.a.RunJob(j.ID); err != nil {
-					u.a.Logger.Printf("esecuzione di tutti i lavori %q: %v", j.Name, err)
-				}
-			}
-		}
-	}()
+	go u.a.RunAll()
 }
 
 func (u *ui) errorBox(err error) {
@@ -248,6 +244,10 @@ func (u *ui) errorBox(err error) {
 
 // refresh aggiorna tray e finestra con lo stato corrente (thread dell'interfaccia).
 func (u *ui) refresh() {
+	if v := u.a.View(); v != u.view {
+		u.changeView(v)
+		return
+	}
 	st, msg := u.a.OverallStatus()
 	if u.ni != nil {
 		if st != u.lastSt {
@@ -265,11 +265,36 @@ func (u *ui) refresh() {
 		_ = u.trayStatus.SetText(msg)
 		_ = u.trayCancel.SetEnabled(st == app.StatusRunning)
 		vs := u.a.VaultStatus()
+		locked := u.view == app.ViewLocked
+		_ = u.trayRunAll.SetVisible(!locked)
+		_ = u.trayCancel.SetVisible(!locked)
+		_ = u.trayLog.SetVisible(u.a.LogDir() != "")
 		_ = u.trayUnlock.SetVisible(vs.Configured && !vs.Mounted && vs.Busy == "")
-		_ = u.trayLock.SetVisible(vs.Configured && (vs.Mounted || vs.Busy != ""))
+		_ = u.trayLock.SetVisible(vs.Configured && !locked)
 	}
 	u.refreshOverview(st, msg)
 	if u.pageRefresh != nil {
 		u.pageRefresh()
 	}
+}
+
+// changeView ricostruisce la finestra quando si passa da bloccato ad aperto o
+// viceversa: le pagine già create contengono i dati della vista precedente.
+func (u *ui) changeView(v app.View) {
+	u.view = v
+	for d := range u.dialogs {
+		d.Cancel()
+	}
+	if v == app.ViewLocked {
+		u.mw.Hide()
+	}
+	u.wapp.Synchronize(func() { u.rebuildWindow(themeByID(u.a.Config().UIStyle)) })
+}
+
+// runDialog mostra una finestra di dialogo che si chiude da sola se l'app
+// viene bloccata.
+func (u *ui) runDialog(d *walk.Dialog) {
+	u.dialogs[d] = true
+	d.Run()
+	delete(u.dialogs, d)
 }

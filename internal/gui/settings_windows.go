@@ -70,7 +70,7 @@ func feedback(lbl **walk.Label) (Widget, func(string, bool)) {
 // ---------- Notifiche email ----------
 
 func (u *ui) mailWidgets() []Widget {
-	m := u.a.Store.Get().SMTP
+	m := u.a.Config().SMTP
 	if m.Port == 0 {
 		m.Port = 587
 	}
@@ -108,7 +108,7 @@ func (u *ui) mailWidgets() []Widget {
 			return errors.New("per inviare le email servono almeno il server SMTP e un destinatario")
 		}
 		pw := pass.Text()
-		return u.a.Store.Update(func(c *config.Config) error {
+		return u.a.UpdateConfig(func(c *config.Config) error {
 			enc := c.SMTP.PasswordEnc
 			if pw != "" {
 				var err error
@@ -184,7 +184,7 @@ func (u *ui) mailWidgets() []Widget {
 // ---------- Impostazioni ----------
 
 func (u *ui) settingsWidgets() []Widget {
-	cfg := u.a.Store.Get()
+	cfg := u.a.Config()
 	elevated := platform.IsElevated()
 	var (
 		auto, autoAdmin     *walk.CheckBox
@@ -207,22 +207,7 @@ func (u *ui) settingsWidgets() []Widget {
 	saveW, _ := u.button("Salva", true, func() {
 		m := config.Maintenance{PruneEveryDays: int(prune.Value()), CheckEveryDays: int(check.Value()), CheckReadDataPercent: int(pct.Value())}
 		a, adm := auto.Checked(), autoAdmin.Checked()
-		cur := u.a.Store.Get()
-		admin := a && adm
-		if admin != (cur.Autostart && cur.AutostartAdmin) {
-			if err := platform.SetAdminTask(admin); err != nil {
-				setMsg(err.Error(), true)
-				return
-			}
-		}
-		if err := platform.SetAutostart(a && !admin); err != nil {
-			setMsg(err.Error(), true)
-			return
-		}
-		err := u.a.Store.Update(func(c *config.Config) error {
-			c.Autostart, c.AutostartAdmin, c.Maintenance = a, adm, m
-			return nil
-		})
+		err := u.a.SaveStartup(a, adm, m)
 		if err != nil {
 			setMsg(err.Error(), true)
 			return
@@ -286,11 +271,6 @@ func (u *ui) settingsWidgets() []Widget {
 		}()
 	})
 	installW, installB = u.button("Installa l'aggiornamento", true, u.installUpdate)
-	dataW, _ := u.button("Apri la cartella dei dati", false, func() {
-		if err := platform.OpenFolder(u.a.DataDir); err != nil {
-			u.errorBox(err)
-		}
-	})
 	adminW, _ := u.button("Riavvia come amministratore", false, func() {
 		if u.a.Busy() {
 			u.errorBox(app.ErrBusy)
@@ -310,9 +290,17 @@ func (u *ui) settingsWidgets() []Widget {
 		formRow("Amministratore", Label{Text: map[bool]string{true: "sì (VSS disponibile)", false: "no (VSS non disponibile)"}[elevated]}),
 		formRow("restic", Label{Text: orMissing(platform.FindRestic())}),
 		formRow("OpenSSH", Label{Text: orMissing(platform.FindSSH())}),
-		formRow("Dati dell'app", Label{Text: u.a.DataDir}),
 	}
-	sysButtons := []Widget{dataW}
+	var sysButtons []Widget
+	if dir := u.a.DataDir(); dir != "" {
+		dataW, _ := u.button("Apri la cartella dei dati", false, func() {
+			if err := platform.OpenFolder(dir); err != nil {
+				u.errorBox(err)
+			}
+		})
+		sysRows = append(sysRows, formRow("Dati dell'app", Label{Text: dir}))
+		sysButtons = append(sysButtons, dataW)
+	}
 	if !elevated {
 		sysButtons = append(sysButtons, adminW)
 	}

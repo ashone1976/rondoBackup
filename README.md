@@ -13,7 +13,7 @@ I file vengono cifrati sul PC prima di partire: lo Storage Box (e chiunque vi ac
 - **Ripristino** dal pannello: scegli la versione, sfoglia, seleziona file o cartelle, ripristina in una cartella a scelta con verifica.
 - **Verifica periodica dell'integrità** (rilettura di una percentuale dei dati) e pulizia dello spazio.
 - **Email** in caso di errore (e opzionalmente di avviso o successo), solo su connessione TLS.
-- **Unità cifrata** (es. `R:`): una cartella dello Storage Box montata come disco, sbloccata con un codice all'avvio. Contenuti e nomi cifrati sul PC con rclone crypt; all'uscita le modifiche vengono caricate, l'unità smontata e la cache locale cancellata. Codice sbagliato: l'unità non si monta, con blocco progressivo dopo 3 tentativi.
+- **Unità cifrata** (es. `R:`): una cartella dello Storage Box montata come disco, sbloccata con un codice all'avvio. Contenuti e nomi cifrati sul PC con rclone crypt; all'uscita le modifiche vengono caricate, l'unità smontata e la cache locale cancellata. Se il codice è impostato serve anche per aprire l'app; i backup pianificati continuano comunque.
 - **Icona nella tray** con stato a colori: verde ok, blu in corso, rosso errore, arancio configurazione da completare.
 - **Notifiche di Windows** su errori e avvisi, anche se l'email non è configurata.
 - **Spegnimento sicuro**: allo spegnimento o riavvio del PC l'app interrompe il backup in corso, carica le modifiche dell'unità cifrata e la smonta prima di chiudersi.

@@ -395,17 +395,20 @@ func (r *Restic) Check(ctx context.Context, readDataPercent int) error {
 
 // Snapshot è una versione salvata.
 type Snapshot struct {
-	ID       string    `json:"id"`
-	ShortID  string    `json:"short_id"`
-	Time     time.Time `json:"time"`
-	Hostname string    `json:"hostname"`
-	Paths    []string  `json:"paths"`
-	Tags     []string  `json:"tags"`
-	Summary  *struct {
-		DataAdded  int64 `json:"data_added"`
-		TotalFiles int64 `json:"total_files_processed"`
-		TotalBytes int64 `json:"total_bytes_processed"`
-	} `json:"summary,omitempty"`
+	ID       string           `json:"id"`
+	ShortID  string           `json:"short_id"`
+	Time     time.Time        `json:"time"`
+	Hostname string           `json:"hostname"`
+	Paths    []string         `json:"paths"`
+	Tags     []string         `json:"tags"`
+	Summary  *SnapshotSummary `json:"summary,omitempty"`
+}
+
+// SnapshotSummary è il riepilogo di una versione.
+type SnapshotSummary struct {
+	DataAdded  int64 `json:"data_added"`
+	TotalFiles int64 `json:"total_files_processed"`
+	TotalBytes int64 `json:"total_bytes_processed"`
 }
 
 // Snapshots elenca gli snapshot, opzionalmente filtrati per lavoro.

@@ -45,14 +45,20 @@ type Run struct {
 
 // App è il cuore dell'applicazione.
 type App struct {
-	Store      *config.Store
-	DataDir    string
-	KeyFile    string
-	KnownHosts string
-	Hostname   string
-	Started    time.Time
-	Logger     *log.Logger
+	Hostname string
+	Started  time.Time
+
+	// Dati veri: non esportati, così interfaccia e pannello possono leggerli
+	// solo con i metodi di view.go, che controllano prima il codice.
+	store      *config.Store
+	dataDir    string
+	keyFile    string
+	knownHosts string
+	logger     *log.Logger
 	logOut     io.Writer
+
+	view  View   // protetto da mu
+	decoy *decoy // quello che si vede quando view non è ViewReal
 
 	mu      sync.Mutex
 	state   config.State
@@ -91,13 +97,13 @@ func New(dataDir string) (*App, error) {
 	}
 	host, _ := os.Hostname()
 	a := &App{
-		Store:      store,
-		DataDir:    dataDir,
-		KeyFile:    filepath.Join(dataDir, "ssh", "id_ed25519"),
-		KnownHosts: filepath.Join(dataDir, "ssh", "known_hosts"),
+		store:      store,
+		dataDir:    dataDir,
+		keyFile:    filepath.Join(dataDir, "ssh", "id_ed25519"),
+		knownHosts: filepath.Join(dataDir, "ssh", "known_hosts"),
 		Hostname:   host,
 		Started:    time.Now(),
-		Logger:     log.New(logFile, "", log.LstdFlags),
+		logger:     log.New(logFile, "", log.LstdFlags),
 		logOut:     logFile,
 		state:      config.State{Jobs: map[string]*config.JobState{}},
 	}
@@ -112,6 +118,7 @@ func New(dataDir string) (*App, error) {
 			js.LastMessage = "interrotto (applicazione chiusa o PC spento durante il backup)"
 		}
 	}
+	a.initView()
 	return a, nil
 }
 
@@ -123,19 +130,19 @@ func openLog(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }
 
-// LogPath restituisce il percorso del log.
-func (a *App) LogPath() string { return filepath.Join(a.DataDir, "logs", "rondobackup.log") }
+// logPath restituisce il percorso del log.
+func (a *App) logPath() string { return filepath.Join(a.dataDir, "logs", "rondobackup.log") }
 
-func (a *App) statePath() string { return filepath.Join(a.DataDir, "state.json") }
+func (a *App) statePath() string { return filepath.Join(a.dataDir, "state.json") }
 
 func (a *App) saveStateLocked() {
 	if err := config.WriteJSONAtomic(a.statePath(), a.state); err != nil {
-		a.Logger.Printf("salvataggio stato: %v", err)
+		a.logger.Printf("salvataggio stato: %v", err)
 	}
 }
 
-// State restituisce una copia dello stato.
-func (a *App) State() (config.State, *Run) {
+// realState restituisce una copia dello stato.
+func (a *App) realState() (config.State, *Run) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := config.State{Jobs: map[string]*config.JobState{}, LastPrune: a.state.LastPrune, LastCheck: a.state.LastCheck, LastCheckStatus: a.state.LastCheckStatus}
@@ -151,9 +158,9 @@ func (a *App) State() (config.State, *Run) {
 	return st, run
 }
 
-// Ready indica se la configurazione permette di eseguire backup.
-func (a *App) Ready() error {
-	c := a.Store.Get()
+// ready indica se la configurazione permette di eseguire backup.
+func (a *App) ready() error {
+	c := a.store.Get()
 	if platform.FindRestic() == "" {
 		return errors.New("restic non trovato: mettere restic.exe accanto a RondoBackup.exe")
 	}
@@ -166,9 +173,9 @@ func (a *App) Ready() error {
 	return nil
 }
 
-// Restic costruisce il motore con la configurazione corrente.
-func (a *App) Restic() (*engine.Restic, error) {
-	c := a.Store.Get()
+// restic costruisce il motore con la configurazione corrente.
+func (a *App) restic() (*engine.Restic, error) {
+	c := a.store.Get()
 	pw, err := secret.Unprotect(c.Storage.RepoPasswordEnc)
 	if err != nil {
 		return nil, fmt.Errorf("password del repository: %w", err)
@@ -186,14 +193,14 @@ func (a *App) resticWith(s config.Storage, password string) (*engine.Restic, err
 		return nil, errors.New("client OpenSSH non trovato")
 	}
 	return &engine.Restic{
-		Bin: bin, SSHBin: sshBin, KeyFile: a.KeyFile, KnownHosts: a.KnownHosts,
+		Bin: bin, SSHBin: sshBin, KeyFile: a.keyFile, KnownHosts: a.knownHosts,
 		CacheDir: platform.CacheDir(), Storage: s, Password: password, Log: a.logOut,
 	}, nil
 }
 
-// OverallStatus calcola lo stato da mostrare nella tray.
-func (a *App) OverallStatus() (Status, string) {
-	if a.Ready() != nil {
+// overallStatus calcola lo stato da mostrare nella tray.
+func (a *App) overallStatus() (Status, string) {
+	if a.ready() != nil {
 		return StatusSetup, "Configurazione da completare"
 	}
 	a.mu.Lock()
@@ -201,7 +208,7 @@ func (a *App) OverallStatus() (Status, string) {
 	if a.current != nil {
 		return StatusRunning, fmt.Sprintf("%s: %s (%.0f%%)", kindLabel(a.current.Kind), a.current.JobName, a.current.Progress.Percent)
 	}
-	cfg := a.Store.Get()
+	cfg := a.store.Get()
 	for _, j := range cfg.Jobs {
 		if js := a.state.Jobs[j.ID]; j.Enabled && js != nil && js.LastStatus == "error" {
 			return StatusError, "Errore nel lavoro " + j.Name
@@ -230,20 +237,20 @@ func kindLabel(k string) string {
 
 func (a *App) changed() {
 	if a.OnChange != nil {
-		s, msg := a.OverallStatus()
+		s, msg := a.overallStatus()
 		a.OnChange(s, msg)
 	}
 }
 
-// Busy indica se è in corso un'operazione.
-func (a *App) Busy() bool {
+// busy indica se è in corso un'operazione.
+func (a *App) busy() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.current != nil
 }
 
-// Cancel interrompe l'operazione in corso.
-func (a *App) Cancel() {
+// cancelRun interrompe l'operazione in corso.
+func (a *App) cancelRun() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.current != nil && a.current.cancel != nil {
@@ -276,9 +283,9 @@ func (a *App) end() {
 // ErrBusy indica che un'altra operazione è in corso.
 var ErrBusy = errors.New("un'altra operazione è già in corso")
 
-// RunJob esegue il backup di un lavoro (bloccante).
-func (a *App) RunJob(jobID string) error {
-	cfg := a.Store.Get()
+// runJob esegue il backup di un lavoro (bloccante).
+func (a *App) runJob(jobID string) error {
+	cfg := a.store.Get()
 	var job *config.Job
 	for i := range cfg.Jobs {
 		if cfg.Jobs[i].ID == jobID {
@@ -288,7 +295,7 @@ func (a *App) RunJob(jobID string) error {
 	if job == nil {
 		return errors.New("lavoro inesistente")
 	}
-	if err := a.Ready(); err != nil {
+	if err := a.ready(); err != nil {
 		return err
 	}
 	ctx, ok := a.begin("backup", *job)
@@ -356,14 +363,14 @@ func first(s []string, n int) []string {
 }
 
 func (a *App) doBackup(ctx context.Context, job config.Job) (*engine.Summary, error) {
-	r, err := a.Restic()
+	r, err := a.restic()
 	if err != nil {
 		return nil, err
 	}
 	_ = r.Unlock(ctx)
 	useVSS := job.UseVSS && platform.IsElevated()
 	if job.UseVSS && !useVSS {
-		a.Logger.Printf("VSS richiesto per %q ma l'app non è avviata come amministratore: backup senza VSS", job.Name)
+		a.logger.Printf("VSS richiesto per %q ma l'app non è avviata come amministratore: backup senza VSS", job.Name)
 	}
 	sum, err := r.Backup(ctx, engine.BackupOptions{Job: job, Hostname: a.Hostname, VSS: useVSS}, func(p engine.Progress) {
 		a.mu.Lock()
@@ -379,7 +386,7 @@ func (a *App) doBackup(ctx context.Context, job config.Job) (*engine.Summary, er
 	// Conservazione: rimuove le versioni scadute di questo lavoro.
 	if !job.Retention.IsZero() {
 		if ferr := r.Forget(ctx, job.ID, job.Retention, false); ferr != nil {
-			a.Logger.Printf("forget %q: %v", job.Name, ferr)
+			a.logger.Printf("forget %q: %v", job.Name, ferr)
 		}
 	}
 	return sum, nil
@@ -388,9 +395,9 @@ func (a *App) doBackup(ctx context.Context, job config.Job) (*engine.Summary, er
 func (a *App) notifyResult(cfg config.Config, job config.Job, status, msg string, sum *engine.Summary, dur time.Duration) {
 	switch status {
 	case "error":
-		_ = platform.Notify("Backup fallito: "+job.Name, first1(msg, 180))
+		_ = a.toast("Backup fallito: "+job.Name, first1(msg, 180))
 	case "warning":
-		_ = platform.Notify("Backup con avvisi: "+job.Name, first1(msg, 180))
+		_ = a.toast("Backup con avvisi: "+job.Name, first1(msg, 180))
 	}
 	s := cfg.SMTP
 	if !s.Enabled {
@@ -415,32 +422,32 @@ func (a *App) notifyResult(cfg config.Config, job config.Job, status, msg string
 			fmt.Fprintf(&b, "\nFile non letti:\n- %s\n", strings.Join(sum.Warnings, "\n- "))
 		}
 	}
-	fmt.Fprintf(&b, "\nLog completo sul PC: %s\n", a.LogPath())
-	a.SendMail(subject, b.String())
+	fmt.Fprintf(&b, "\nLog completo sul PC: %s\n", a.logPath())
+	a.sendMail(subject, b.String())
 }
 
-// SendMail invia una mail (gli errori finiscono nel log).
-func (a *App) SendMail(subject, body string) error {
-	s := a.Store.Get().SMTP
+// sendMail invia una mail (gli errori finiscono nel log).
+func (a *App) sendMail(subject, body string) error {
+	s := a.store.Get().SMTP
 	pw := ""
 	if s.PasswordEnc != "" {
 		var err error
 		if pw, err = secret.Unprotect(s.PasswordEnc); err != nil {
-			a.Logger.Printf("password SMTP: %v", err)
+			a.logger.Printf("password SMTP: %v", err)
 			return err
 		}
 	}
 	if err := notify.Send(s, pw, subject, body); err != nil {
-		a.Logger.Printf("invio email fallito: %v", err)
+		a.logger.Printf("invio email fallito: %v", err)
 		return err
 	}
-	a.Logger.Printf("email inviata: %s", subject)
+	a.logger.Printf("email inviata: %s", subject)
 	return nil
 }
 
-// Maintenance esegue pulizia (prune) o verifica (check) del repository.
-func (a *App) Maintenance(kind string) error {
-	if err := a.Ready(); err != nil {
+// maintenance esegue pulizia (prune) o verifica (check) del repository.
+func (a *App) maintenance(kind string) error {
+	if err := a.ready(); err != nil {
 		return err
 	}
 	ctx, ok := a.begin(kind, config.Job{Name: "repository"})
@@ -451,8 +458,8 @@ func (a *App) Maintenance(kind string) error {
 	defer a.opMu.Unlock()
 	defer a.end()
 	a.changed()
-	cfg := a.Store.Get()
-	r, err := a.Restic()
+	cfg := a.store.Get()
+	r, err := a.restic()
 	if err == nil {
 		_ = r.Unlock(ctx)
 		if kind == "prune" {
@@ -476,17 +483,17 @@ func (a *App) Maintenance(kind string) error {
 	a.saveStateLocked()
 	a.mu.Unlock()
 	if err != nil {
-		_ = platform.Notify(kindLabel(kind)+" del repository fallita", first1(err.Error(), 180))
+		_ = a.toast(kindLabel(kind)+" del repository fallita", first1(err.Error(), 180))
 	}
 	if err != nil && cfg.SMTP.Enabled {
-		a.SendMail(fmt.Sprintf("[RondoBackup] %s del repository FALLITA su %s", kindLabel(kind), a.Hostname),
+		a.sendMail(fmt.Sprintf("[RondoBackup] %s del repository FALLITA su %s", kindLabel(kind), a.Hostname),
 			fmt.Sprintf("Operazione: %s\nPC: %s\nErrore:\n%s\n", kindLabel(kind), a.Hostname, err))
 	}
 	return err
 }
 
-// Restore ripristina file da uno snapshot (bloccante).
-func (a *App) Restore(snapshotID, target string, includes []string) error {
+// restore ripristina file da uno snapshot (bloccante).
+func (a *App) restore(snapshotID, target string, includes []string) error {
 	ctx, ok := a.begin("restore", config.Job{Name: snapshotID})
 	if !ok {
 		return ErrBusy
@@ -495,7 +502,7 @@ func (a *App) Restore(snapshotID, target string, includes []string) error {
 	defer a.opMu.Unlock()
 	defer a.end()
 	a.changed()
-	r, err := a.Restic()
+	r, err := a.restic()
 	if err != nil {
 		return err
 	}
@@ -518,11 +525,11 @@ func (a *App) Scheduler(stop <-chan struct{}) {
 }
 
 func (a *App) tick() {
-	if a.Ready() != nil || a.Busy() {
+	if a.ready() != nil || a.busy() {
 		return
 	}
 	now := time.Now()
-	cfg := a.Store.Get()
+	cfg := a.store.Get()
 	for _, j := range cfg.Jobs {
 		if !j.Enabled || j.Schedule.Mode == "manual" {
 			continue
@@ -534,9 +541,9 @@ func (a *App) tick() {
 		}
 		a.mu.Unlock()
 		if schedule.Due(j.Schedule, last, a.Started, now) {
-			a.Logger.Printf("avvio pianificato: %s", j.Name)
-			if err := a.RunJob(j.ID); err != nil {
-				a.Logger.Printf("lavoro %q: %v", j.Name, err)
+			a.logger.Printf("avvio pianificato: %s", j.Name)
+			if err := a.runJob(j.ID); err != nil {
+				a.logger.Printf("lavoro %q: %v", j.Name, err)
 			}
 			return // un lavoro per tick; il prossimo al giro successivo
 		}
@@ -556,7 +563,7 @@ func (a *App) tick() {
 			js.LastRun = skipped
 			a.saveStateLocked()
 			a.mu.Unlock()
-			a.Logger.Printf("lavoro %q: esecuzione persa delle %s saltata", j.Name, n.Format("02/01 15:04"))
+			a.logger.Printf("lavoro %q: esecuzione persa delle %s saltata", j.Name, n.Format("02/01 15:04"))
 		}
 	}
 	// Manutenzione periodica, solo quando non ci sono backup in coda.
@@ -578,11 +585,11 @@ func (a *App) tick() {
 		return
 	}
 	if m.PruneEveryDays > 0 && now.Sub(lastPrune) > time.Duration(m.PruneEveryDays)*24*time.Hour {
-		_ = a.Maintenance("prune")
+		_ = a.maintenance("prune")
 		return
 	}
 	if m.CheckEveryDays > 0 && now.Sub(lastCheck) > time.Duration(m.CheckEveryDays)*24*time.Hour {
-		_ = a.Maintenance("check")
+		_ = a.maintenance("check")
 	}
 }
 

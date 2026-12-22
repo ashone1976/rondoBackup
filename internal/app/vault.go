@@ -21,7 +21,7 @@ var (
 	sizeRe  = regexp.MustCompile(`^\d+[MGT]$`)
 )
 
-// VaultStatus descrive lo stato dell'unità cifrata.
+// vaultStatus descrive lo stato dell'unità cifrata.
 type VaultStatus struct {
 	Configured  bool      `json:"configured"`
 	Mounted     bool      `json:"mounted"`
@@ -35,9 +35,9 @@ type VaultStatus struct {
 	Rclone      string    `json:"rclone"`
 }
 
-// VaultStatus restituisce lo stato dell'unità cifrata.
-func (a *App) VaultStatus() VaultStatus {
-	c := a.Store.Get().Vault
+// vaultStatus restituisce lo stato dell'unità cifrata.
+func (a *App) vaultStatus() VaultStatus {
+	c := a.store.Get().Vault
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := VaultStatus{
@@ -63,31 +63,31 @@ func (a *App) rclone() (*vault.Rclone, error) {
 	if bin == "" {
 		return nil, errors.New("rclone.exe non trovato accanto a RondoBackup.exe")
 	}
-	cfg := a.Store.Get()
+	cfg := a.store.Get()
 	s := cfg.Storage
 	if s.HostKeyFingerprint == "" {
 		return nil, errors.New("configura prima la destinazione (impronta del server e chiave SSH)")
 	}
-	algos, err := sshsetup.PinnedAlgorithms(a.KnownHosts)
+	algos, err := sshsetup.PinnedAlgorithms(a.knownHosts)
 	if err != nil {
 		return nil, err
 	}
 	return &vault.Rclone{
 		Bin: bin,
 		Remote: vault.Remote{Host: s.Host, Port: s.Port, User: s.User, Path: cfg.Vault.Path,
-			KeyFile: a.KeyFile, KnownHosts: a.KnownHosts, HostKeyAlg: algos[0]},
+			KeyFile: a.keyFile, KnownHosts: a.knownHosts, HostKeyAlg: algos[0]},
 		Log: a.logOut,
 	}, nil
 }
 
-func validVaultSettings(a *App, path, drive, cacheSize string) (string, string, string, error) {
+func validVaultSettings(cfg config.Config, path, drive, cacheSize string) (string, string, string, error) {
 	path = strings.Trim(strings.TrimSpace(path), "/")
 	drive = strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(drive), ":"))
 	cacheSize = strings.ToUpper(strings.TrimSpace(cacheSize))
 	if path == "" || strings.ContainsAny(path, "\"'`$;|&<>\\\n\r:") {
 		return "", "", "", errors.New("cartella remota non valida")
 	}
-	if path == strings.Trim(a.Store.Get().Storage.Path, "/") {
+	if path == strings.Trim(cfg.Storage.Path, "/") {
 		return "", "", "", errors.New("usa una cartella diversa da quella dei backup")
 	}
 	if !driveRe.MatchString(drive) {
@@ -99,38 +99,34 @@ func validVaultSettings(a *App, path, drive, cacheSize string) (string, string, 
 	return path, drive, cacheSize, nil
 }
 
-// VaultSettings cambia cartella remota, lettera e cache (a unità bloccata),
+// vaultSettings cambia cartella remota, lettera e cache (a unità bloccata),
 // per esempio dopo aver spostato i file su un sub-account.
-func (a *App) VaultSettings(path, drive, cacheSize string) error {
-	st := a.VaultStatus()
+func (a *App) vaultSettings(path, drive, cacheSize string) error {
+	st := a.vaultStatus()
 	if st.Mounted || st.Busy != "" {
 		return errors.New("blocca prima l'unità")
 	}
-	path, drive, cacheSize, err := validVaultSettings(a, path, drive, cacheSize)
-	if err != nil {
-		return err
-	}
-	a.Logger.Printf("unità cifrata: impostazioni cambiate (cartella %s, unità %s:)", path, drive)
-	return a.Store.Update(func(c *config.Config) error {
+	a.logger.Printf("unità cifrata: impostazioni cambiate (cartella %s, unità %s:)", path, drive)
+	return a.store.Update(func(c *config.Config) error {
 		c.Vault.Path, c.Vault.Drive, c.Vault.CacheMaxSize = path, drive, cacheSize
 		return nil
 	})
 }
 
-// VaultCreate crea l'unità cifrata protetta da code e la monta.
+// vaultCreate crea l'unità cifrata protetta da code e la monta.
 // Restituisce il kit di recupero.
-func (a *App) VaultCreate(path, drive, cacheSize, code string) (string, error) {
-	path, drive, cacheSize, err := validVaultSettings(a, path, drive, cacheSize)
+func (a *App) vaultCreate(path, drive, cacheSize, code string) (string, error) {
+	path, drive, cacheSize, err := validVaultSettings(a.store.Get(), path, drive, cacheSize)
 	if err != nil {
 		return "", err
 	}
 	if err := vault.CheckCode(code); err != nil {
 		return "", err
 	}
-	if a.VaultStatus().Configured {
+	if a.vaultStatus().Configured {
 		return "", errors.New("l'unità cifrata è già configurata")
 	}
-	if err := a.Store.Update(func(c *config.Config) error {
+	if err := a.store.Update(func(c *config.Config) error {
 		c.Vault.Path, c.Vault.Drive, c.Vault.CacheMaxSize = path, drive, cacheSize
 		return nil
 	}); err != nil {
@@ -153,14 +149,14 @@ func (a *App) VaultCreate(path, drive, cacheSize, code string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := a.Store.Update(func(c *config.Config) error {
+	if err := a.store.Update(func(c *config.Config) error {
 		c.Vault.Enabled = true
 		c.Vault.KeyEnc = enc
 		return nil
 	}); err != nil {
 		return "", err
 	}
-	a.Logger.Printf("unità cifrata creata in %s", path)
+	a.logger.Printf("unità cifrata creata in %s", path)
 	kit := a.vaultKit(sec)
 	go a.mountWith(sec)
 	return kit, nil
@@ -174,15 +170,9 @@ func sealProtect(sec *vault.Secret, code string) (string, error) {
 	return secret.Protect(base64.StdEncoding.EncodeToString(blob))
 }
 
-// openSecret verifica il codice, con blocco progressivo dopo i tentativi errati.
-func (a *App) openSecret(code string) (*vault.Secret, error) {
-	a.mu.Lock()
-	if until := a.state.VaultLockedUntil; time.Now().Before(until) {
-		a.mu.Unlock()
-		return nil, fmt.Errorf("troppi tentativi errati: riprova tra %s", time.Until(until).Round(time.Second))
-	}
-	a.mu.Unlock()
-	c := a.Store.Get().Vault
+// readSecret decifra la chiave della cartella con il codice.
+func (a *App) readSecret(code string) (*vault.Secret, error) {
+	c := a.store.Get().Vault
 	if c.KeyEnc == "" {
 		return nil, errors.New("unità cifrata non configurata")
 	}
@@ -194,44 +184,114 @@ func (a *App) openSecret(code string) (*vault.Secret, error) {
 	if err != nil {
 		return nil, err
 	}
-	sec, err := vault.Open(blob, code)
+	return vault.Open(blob, code)
+}
+
+// failLimit conta un codice errato e, dal terzo, blocca i tentativi per un
+// tempo crescente. Restituisce l'errore da mostrare.
+func failLimit(fails *int, until *time.Time) error {
+	*fails++
+	if *fails < 3 {
+		return errors.New("codice errato")
+	}
+	d := 30 * time.Second << min(*fails-3, 5) // 30 s, 1 min, 2 min ... fino a 16 min
+	*until = time.Now().Add(d)
+	return fmt.Errorf("codice errato (%d tentativi): sblocco disabilitato per %s", *fails, d)
+}
+
+func stillLimited(until time.Time) error {
+	if time.Now().Before(until) {
+		return fmt.Errorf("troppi tentativi errati: riprova tra %s", time.Until(until).Round(time.Second))
+	}
+	return nil
+}
+
+// openSecret verifica il codice per le operazioni sull'unità ad app già
+// aperta (cambio codice, kit), con blocco progressivo dopo gli errori.
+func (a *App) openSecret(code string) (*vault.Secret, error) {
+	a.mu.Lock()
+	err := stillLimited(a.state.VaultLockedUntil)
+	a.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	sec, err := a.readSecret(code)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if errors.Is(err, vault.ErrWrongCode) {
-		a.state.VaultFails++
-		msg := "codice errato"
-		if f := a.state.VaultFails; f >= 3 {
-			d := 30 * time.Second << min(f-3, 5) // 30 s, 1 min, 2 min ... fino a 16 min
-			a.state.VaultLockedUntil = time.Now().Add(d)
-			msg = fmt.Sprintf("codice errato (%d tentativi): sblocco disabilitato per %s", f, d)
-		}
+		err = failLimit(&a.state.VaultFails, &a.state.VaultLockedUntil)
 		a.saveStateLocked()
-		a.Logger.Printf("unità cifrata: %s", msg)
-		return nil, errors.New(msg)
+		a.logger.Printf("unità cifrata: %v", err)
+		return nil, err
 	}
 	if err != nil {
 		return nil, err
 	}
-	a.state.VaultFails = 0
-	a.state.VaultLockedUntil = time.Time{}
-	a.saveStateLocked()
+	a.resetFailsLocked()
 	return sec, nil
 }
 
-// VaultUnlock verifica il codice e monta l'unità (in background).
+func (a *App) resetFailsLocked() {
+	a.state.VaultFails = 0
+	a.state.VaultLockedUntil = time.Time{}
+	a.saveStateLocked()
+}
+
+// unlockDelay rallenta la verifica dopo molti codici errati. Vale allo stesso
+// modo per il codice giusto, quindi non dice nulla a chi sta provando.
+func unlockDelay(fails int) time.Duration {
+	if fails < 3 {
+		return 0
+	}
+	return min(time.Second<<min(fails-2, 5), 20*time.Second)
+}
+
+// VaultUnlock apre RondoBackup con il codice. Con quello giusto si vedono i
+// dati veri e l'unità viene montata (in background); con uno sbagliato si apre
+// la vista finta, senza segnalarlo e senza scrivere nulla nel registro.
 func (a *App) VaultUnlock(code string) error {
 	st := a.VaultStatus()
-	if !st.Configured {
+	if !st.Configured && a.store.Get().Vault.KeyEnc == "" {
 		return errors.New("unità cifrata non configurata")
 	}
 	if st.Mounted || st.Busy != "" {
 		return errors.New("unità già sbloccata o in elaborazione")
 	}
-	sec, err := a.openSecret(code)
+	a.mu.Lock()
+	delay := unlockDelay(a.state.VaultFails)
+	a.mu.Unlock()
+	time.Sleep(delay)
+	sec, err := a.readSecret(code)
+	if errors.Is(err, vault.ErrWrongCode) {
+		a.mu.Lock()
+		a.state.VaultFails++
+		a.saveStateLocked()
+		a.view = ViewDecoy
+		a.mu.Unlock()
+		a.decoy.enter(code, a.store.Get())
+		a.changed()
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	go a.mountWith(sec)
+	a.mu.Lock()
+	if n := a.state.VaultFails; n > 0 {
+		a.logger.Printf("codici errati inseriti prima di questo accesso: %d", n)
+	}
+	a.resetFailsLocked()
+	a.view = ViewReal
+	a.mu.Unlock()
+	a.changed()
+	go func() {
+		// Se il blocco precedente sta ancora caricando le modifiche, si aspetta.
+		for a.vaultStatus().Busy == "unmounting" {
+			time.Sleep(500 * time.Millisecond)
+		}
+		if a.View() == ViewReal {
+			a.mountWith(sec)
+		}
+	}()
 	return nil
 }
 
@@ -248,7 +308,7 @@ func (a *App) mountWith(sec *vault.Secret) {
 	var m *vault.Mount
 	rc, err := a.rclone()
 	if err == nil {
-		c := a.Store.Get().Vault
+		c := a.store.Get().Vault
 		m, err = rc.Mount(sec, vault.MountOptions{
 			Point: platform.VaultMountPoint(c.Drive), CacheDir: platform.VaultCacheDir(),
 			CacheMaxSize: c.CacheMaxSize, VolumeName: "RondoVault",
@@ -261,7 +321,7 @@ func (a *App) mountWith(sec *vault.Secret) {
 	a.vaultBusy = ""
 	if err != nil {
 		a.vaultErr = err.Error()
-		a.Logger.Printf("unità cifrata: %v", err)
+		a.logger.Printf("unità cifrata: %v", err)
 	} else {
 		a.mount = m
 		go func() {
@@ -270,18 +330,22 @@ func (a *App) mountWith(sec *vault.Secret) {
 			unexpected := a.mount == m && a.vaultBusy == ""
 			a.mu.Unlock()
 			if unexpected {
-				a.Logger.Printf("unità cifrata chiusa inaspettatamente: %s", m.Output())
-				_ = platform.Notify("Unità cifrata chiusa", "L'unità si è chiusa inaspettatamente: aprila di nuovo dal pannello.")
+				a.logger.Printf("unità cifrata chiusa inaspettatamente: %s", m.Output())
+				_ = a.toast("Unità cifrata chiusa", "L'unità si è chiusa inaspettatamente: aprila di nuovo dal pannello.")
 				a.changed()
 			}
 		}()
 	}
 	a.mu.Unlock()
 	a.changed()
+	// Bloccata mentre si stava montando: si richiude subito.
+	if a.View() != ViewReal {
+		_ = a.vaultLock()
+	}
 }
 
-// VaultLock carica le modifiche in sospeso, smonta l'unità e cancella la cache.
-func (a *App) VaultLock() error {
+// vaultLock carica le modifiche in sospeso, smonta l'unità e cancella la cache.
+func (a *App) vaultLock() error {
 	a.mu.Lock()
 	m := a.mount
 	if m == nil || a.vaultBusy != "" {
@@ -305,16 +369,16 @@ func (a *App) VaultLock() error {
 	}
 	a.mu.Unlock()
 	if err != nil {
-		a.Logger.Printf("unità cifrata: %v", err)
+		a.logger.Printf("unità cifrata: %v", err)
 	} else {
-		a.Logger.Printf("unità cifrata smontata, cache locale cancellata")
+		a.logger.Printf("unità cifrata smontata, cache locale cancellata")
 	}
 	a.changed()
 	return err
 }
 
-// VaultChangeCode cambia il codice di sblocco (la chiave della cartella non cambia).
-func (a *App) VaultChangeCode(oldCode, newCode string) error {
+// vaultChangeCode cambia il codice di sblocco (la chiave della cartella non cambia).
+func (a *App) vaultChangeCode(oldCode, newCode string) error {
 	if err := vault.CheckCode(newCode); err != nil {
 		return err
 	}
@@ -326,15 +390,15 @@ func (a *App) VaultChangeCode(oldCode, newCode string) error {
 	if err != nil {
 		return err
 	}
-	a.Logger.Printf("unità cifrata: codice cambiato")
-	return a.Store.Update(func(c *config.Config) error {
+	a.logger.Printf("unità cifrata: codice cambiato")
+	return a.store.Update(func(c *config.Config) error {
 		c.Vault.KeyEnc = enc
 		return nil
 	})
 }
 
-// VaultKit restituisce il kit di recupero (richiede il codice).
-func (a *App) VaultKit(code string) (string, error) {
+// vaultKitFor restituisce il kit di recupero (richiede il codice).
+func (a *App) vaultKitFor(code string) (string, error) {
 	sec, err := a.openSecret(code)
 	if err != nil {
 		return "", err
@@ -342,13 +406,13 @@ func (a *App) VaultKit(code string) (string, error) {
 	return a.vaultKit(sec), nil
 }
 
-// VaultForget rimuove la configurazione locale dell'unità (i file sul server restano).
-func (a *App) VaultForget(code string) error {
+// vaultForget rimuove la configurazione locale dell'unità (i file sul server restano).
+func (a *App) vaultForget(code string) error {
 	if _, err := a.openSecret(code); err != nil {
 		return err
 	}
-	_ = a.VaultLock()
-	return a.Store.Update(func(c *config.Config) error {
+	_ = a.vaultLock()
+	return a.store.Update(func(c *config.Config) error {
 		c.Vault.Enabled = false
 		c.Vault.KeyEnc = ""
 		return nil
@@ -356,12 +420,15 @@ func (a *App) VaultForget(code string) error {
 }
 
 func (a *App) vaultKit(sec *vault.Secret) string {
+	return vaultKitText(a.store.Get(), a.Hostname, sec)
+}
+
+func vaultKitText(cfg config.Config, hostname string, sec *vault.Secret) string {
 	p1, p2 := sec.Passwords()
-	cfg := a.Store.Get()
 	s := cfg.Storage
 	var b strings.Builder
 	fmt.Fprintf(&b, "RONDOBACKUP - KIT DI RECUPERO DELL'UNITÀ CIFRATA\n")
-	fmt.Fprintf(&b, "Generato il %s sul PC %s\n\n", time.Now().Format("02/01/2006 15:04"), a.Hostname)
+	fmt.Fprintf(&b, "Generato il %s sul PC %s\n\n", time.Now().Format("02/01/2006 15:04"), hostname)
 	fmt.Fprintf(&b, "CONSERVARE STAMPATO IN UN LUOGO SICURO, LONTANO DAL PC.\n")
 	fmt.Fprintf(&b, "Queste due chiavi aprono l'unità anche senza il codice e senza RondoBackup.\n\n")
 	fmt.Fprintf(&b, "Server:     %s@%s porta %d\n", s.User, s.Host, s.Port)

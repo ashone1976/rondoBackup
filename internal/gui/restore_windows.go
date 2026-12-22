@@ -103,7 +103,7 @@ func (u *ui) restoreWidgets() []Widget {
 		dir              string
 		loadingSnapshots bool
 	)
-	cfg := u.a.Store.Get()
+	cfg := u.a.Config()
 	jobNames := []string{"Tutti i lavori"}
 	names := map[string]string{}
 	jobIDs = []string{""}
@@ -152,11 +152,7 @@ func (u *ui) restoreWidgets() []Widget {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			var nodes []engine.Node
-			rs, err := u.a.Restic()
-			if err == nil {
-				nodes, err = rs.List(ctx, snap, d)
-			}
+			nodes, err := u.a.ListFiles(ctx, snap, d)
 			u.wapp.Synchronize(func() {
 				if !alive(nodeTV) || cur == nil || cur.ID != snap {
 					return
@@ -193,11 +189,7 @@ func (u *ui) restoreWidgets() []Widget {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			var snaps []engine.Snapshot
-			rs, err := u.a.Restic()
-			if err == nil {
-				snaps, err = rs.Snapshots(ctx, job)
-			}
+			snaps, err := u.a.Snapshots(ctx, job)
 			u.wapp.Synchronize(func() {
 				loadingSnapshots = false
 				if !alive(snapTV) {
@@ -265,9 +257,9 @@ func (u *ui) restoreWidgets() []Widget {
 		go func() {
 			err := u.a.Restore(snap, t, includes)
 			if err != nil {
-				u.a.Logger.Printf("ripristino fallito: %v", err)
+				u.a.Logf("ripristino fallito: %v", err)
 			} else {
-				u.a.Logger.Printf("ripristino completato in %s", t)
+				u.a.Logf("ripristino completato in %s", t)
 			}
 			u.wapp.Synchronize(func() {
 				if err != nil {

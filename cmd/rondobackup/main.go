@@ -49,7 +49,7 @@ func main() {
 	if err != nil {
 		fatal("Avvio non riuscito: " + err.Error())
 	}
-	a.Logger.Printf("RondoBackup %s avviato (amministratore: %v)", version, platform.IsElevated())
+	a.SysLogf("RondoBackup %s avviato (amministratore: %v)", version, platform.IsElevated())
 	a.Version = version
 	if exe, err := os.Executable(); err == nil {
 		update.Cleanup(filepath.Dir(exe))
@@ -58,14 +58,9 @@ func main() {
 	// Un'unità cifrata rimasta montata da una sessione chiusa in modo forzato
 	// viene chiusa: senza RondoBackup nessuno la bloccherebbe.
 	if n := vault.KillStray(platform.FindRclone()); n > 0 {
-		a.Logger.Printf("unità cifrata: chiusi %d processi rclone rimasti da una sessione precedente", n)
+		a.SysLogf("unità cifrata: chiusi %d processi rclone rimasti da una sessione precedente", n)
 	}
-	if cfg := a.Store.Get(); cfg.Autostart {
-		// Con l'avvio come amministratore ci pensa l'attività pianificata.
-		if err := platform.SetAutostart(!cfg.AutostartAdmin); err != nil {
-			a.Logger.Printf("avvio automatico: %v", err)
-		}
-	}
+	a.ApplyAutostart()
 
 	iconPath := filepath.Join(*dataDir, "icon.png")
 	if err := os.WriteFile(iconPath, tray.IconPNG(), 0o644); err == nil {
@@ -74,9 +69,8 @@ func main() {
 	// Allo spegnimento di Windows: interrompe i backup e chiude l'unità cifrata
 	// dopo aver caricato le modifiche.
 	platform.OnShutdown("RondoBackup sta caricando le ultime modifiche dell'unità cifrata", func() {
-		a.Logger.Printf("chiusura di Windows: blocco dell'unità cifrata")
-		a.Cancel()
-		_ = a.VaultLock()
+		a.SysLogf("chiusura di Windows: blocco dell'unità cifrata")
+		a.Shutdown()
 	})
 
 	srv, err := ui.Start(a)
@@ -84,7 +78,7 @@ func main() {
 		fatal("Pannello non avviato: " + err.Error())
 	}
 	srv.Quit = func() { os.Exit(0) }
-	a.Quit = func() { a.Cancel(); _ = a.VaultLock(); os.Exit(0) }
+	a.Quit = func() { a.Shutdown(); os.Exit(0) }
 	stop := make(chan struct{})
 	go a.Scheduler(stop)
 	if version != "dev" {
@@ -96,30 +90,28 @@ func main() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 		<-sig
-		a.Cancel()
-		_ = a.VaultLock()
+		a.Shutdown()
 		close(stop)
 		return
 	}
 	srv.Quit = func() {
-		a.Cancel()
-		_ = a.VaultLock()
+		a.Shutdown()
 		quitUI()
 	}
 	a.Quit = srv.Quit
 	platform.ListenQuit(func() {
-		a.Logger.Printf("chiusura richiesta da un'altra istanza (installazione)")
+		a.SysLogf("chiusura richiesta da un'altra istanza (installazione)")
 		srv.Quit()
 	})
 	runUI(a, srv, *background, func() {
 		close(stop)
-		a.Logger.Printf("RondoBackup chiuso")
+		a.SysLogf("RondoBackup chiuso")
 	})
 }
 
 func openURL(a *app.App, url string) {
 	if err := platform.OpenURL(url); err != nil {
-		a.Logger.Printf("apertura browser: %v", err)
+		a.SysLogf("apertura browser: %v", err)
 	}
 }
 
