@@ -27,8 +27,8 @@ func (u *ui) makeSections() {
 		{title: "Panoramica", glyph: glyphHome, build: u.overviewWidgets, onClose: func() { u.ov = overview{} }},
 		{title: "Lavori di backup", glyph: glyphJobs, build: u.jobsWidgets},
 		{title: "Ripristino", glyph: glyphRestore, build: u.restoreWidgets},
-		{title: "Unità cifrata", glyph: glyphLock, build: u.webWidgets("Unità cifrata", "vault", "Crea, sblocca e gestisci l'unità cifrata sullo Storage Box.")},
-		{title: "Destinazione", glyph: glyphCloud, build: u.webWidgets("Destinazione", "storage", "Storage Box, chiave SSH e repository.")},
+		{title: "Unità cifrata", glyph: glyphLock, build: u.vaultWidgets},
+		{title: "Destinazione", glyph: glyphCloud, build: u.storageWidgets},
 		{title: "Notifiche email", glyph: glyphMail, build: u.mailWidgets},
 		{title: "Impostazioni", glyph: glyphSettings, build: u.settingsWidgets},
 		{title: "Registro", glyph: glyphLog, build: u.logWidgets},
@@ -273,27 +273,6 @@ func (u *ui) openSection(sec *section) {
 }
 
 // webWidgets è una pagina segnaposto che apre la stessa schermata nel pannello web.
-func (u *ui) webWidgets(title, tab, desc string) func() []Widget {
-	return func() []Widget {
-		w := u.pageTitle(title)
-		return append(w,
-			u.card("", nil, true, 0,
-				Label{Text: desc},
-				Label{Text: "Questa schermata sarà presto disponibile qui. Nel frattempo puoi usare il pannello."},
-				Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
-					PushButton{Text: "Apri nel pannello…", OnClicked: func() {
-						if u.opt.WebTab != nil {
-							u.opt.WebTab(tab)
-						}
-					}},
-					HSpacer{},
-				}},
-			),
-			VSpacer{},
-		)
-	}
-}
-
 func (u *ui) showWindow() {
 	if u.vaultDlg != nil {
 		// Con la finestra del codice aperta la finestra principale non si
