@@ -35,6 +35,12 @@ go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VERSION}" -o 
 { printf '\xEF\xBB\xBF'; sed 's/$/\r/' scripts/installa.ps1; } > "$OUT/installa.ps1"
 { printf '\xEF\xBB\xBF'; sed 's/$/\r/' scripts/disinstalla.ps1; } > "$OUT/disinstalla.ps1"
 sed 's/$/\r/' docs/LEGGIMI-INSTALLAZIONE.txt > "$OUT/LEGGIMI.txt"
+# Lanciatori da aprire con doppio clic: Windows blocca i .ps1 per impostazione
+# predefinita, così lo script viene eseguito solo questa volta senza cambiare
+# le impostazioni del sistema.
+for n in installa disinstalla; do
+  printf '@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%%~dp0%s.ps1" %%*\r\n' "$n" > "$OUT/$n.cmd"
+done
 ( cd "$OUT" && sha256sum RondoBackup.exe restic.exe rclone.exe > SHA256SUMS.txt )
 ( cd dist && rm -f "$(basename "$OUT").zip" && zip -qr "$(basename "$OUT").zip" "$(basename "$OUT")" )
 echo ">> dist/$(basename "$OUT").zip"

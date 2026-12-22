@@ -1,5 +1,5 @@
 # Installa o aggiorna RondoBackup per l'utente corrente (nessun privilegio richiesto).
-# Uso: tasto destro > "Esegui con PowerShell", oppure:
+# Uso: doppio clic su installa.cmd, oppure:
 #   powershell -ExecutionPolicy Bypass -File .\installa.ps1 [-Silenzioso]
 param([switch]$Silenzioso)
 $ErrorActionPreference = 'Stop'
