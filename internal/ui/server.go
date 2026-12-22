@@ -73,6 +73,11 @@ func (s *Server) URL() string {
 // VaultURL apre il pannello direttamente sulla pagina dell'unità cifrata.
 func (s *Server) VaultURL() string { return s.URL() + "&next=vault" }
 
+// TabURL apre il pannello su una pagina precisa (es. "jobs", "restore").
+func (s *Server) TabURL(tab string) string { return s.URL() + "&next=" + tab }
+
+var panelTabs = map[string]bool{"home": true, "jobs": true, "restore": true, "vault": true, "storage": true, "mail": true, "settings": true, "log": true}
+
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(webFS, "web")
@@ -147,8 +152,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	target := "/"
-	if r.URL.Query().Get("next") == "vault" {
-		target = "/#vault"
+	if next := r.URL.Query().Get("next"); panelTabs[next] {
+		target = "/#" + next
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }

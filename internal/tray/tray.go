@@ -130,3 +130,15 @@ func IconPNG() []byte {
 	b, _ := icons.ReadFile("icons/run.png")
 	return b
 }
+
+// IconICO restituisce un'icona di stato (ok, run, error, setup) in formato .ico.
+func IconICO(name string) []byte {
+	b, _ := icons.ReadFile("icons/" + name + ".ico")
+	return b
+}
+
+// IconPNGNamed restituisce un'icona di stato (ok, run, error, setup) in PNG.
+func IconPNGNamed(name string) []byte {
+	b, _ := icons.ReadFile("icons/" + name + ".png")
+	return b
+}
