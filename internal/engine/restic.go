@@ -16,7 +16,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -438,17 +440,22 @@ type Node struct {
 	MTime time.Time `json:"mtime"`
 }
 
-// List elenca il contenuto diretto di una cartella in uno snapshot.
-func (r *Restic) List(ctx context.Context, snapshotID, dir string) ([]Node, error) {
-	dir = snapshotDir(dir)
-	out, err := r.run(ctx, "ls", "--json", snapshotID, dir)
+// List elenca il contenuto diretto di una o più cartelle in uno snapshot.
+func (r *Restic) List(ctx context.Context, snapshotID string, dirs ...string) ([]Node, error) {
+	args := []string{"ls", "--json", snapshotID}
+	wanted := map[string]bool{}
+	for _, d := range dirs {
+		d = snapshotDir(d)
+		wanted[d] = true
+		args = append(args, d)
+	}
+	out, err := r.run(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
 	var nodes []Node
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
-	dir = strings.TrimSuffix(dir, "/")
 	for sc.Scan() {
 		var n struct {
 			Node
@@ -457,12 +464,12 @@ func (r *Restic) List(ctx context.Context, snapshotID, dir string) ([]Node, erro
 		if json.Unmarshal(sc.Bytes(), &n) != nil || n.StructType != "node" {
 			continue
 		}
-		parent := strings.TrimSuffix(pathDir(n.Path), "/")
-		if parent == dir || (dir == "" && parent == "") {
+		// restic elenca anche le cartelle richieste, non solo il contenuto.
+		if wanted[path.Dir(n.Path)] {
 			nodes = append(nodes, n.Node)
 		}
 	}
-	return nodes, nil
+	return nodes, sc.Err()
 }
 
 // snapshotDir converte una cartella nel formato richiesto da "restic ls":
@@ -480,25 +487,143 @@ func includePattern(p string) string {
 
 var globEscaper = strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]")
 
-func pathDir(p string) string {
-	i := strings.LastIndex(p, "/")
-	if i <= 0 {
-		return ""
-	}
-	return p[:i]
+// restorePart è una singola esecuzione di "restic restore": la cartella base
+// dello snapshot e gli elementi da ripristinare, relativi a quella cartella.
+type restorePart struct {
+	base     string // "/" oppure "/C/Users/ale"
+	includes []string
 }
 
-// Restore ripristina uno snapshot (o parte di esso) nella cartella target.
+// Restore ripristina uno snapshot (o parte di esso) nella cartella target,
+// mantenendo la struttura completa (target/C/Users/...).
+//
+// Le cartelle che contengono quelle salvate (per esempio C e C\Users) non fanno
+// parte del backup: restic però ne ripristinerebbe anche i permessi, e con
+// quelli di C:\Users un utente normale non può più impostarne la data, quindi
+// l'intero ripristino terminerebbe con un errore. Per questo si parte dalla
+// cartella che contiene gli elementi salvati e le superiori sono create vuote.
 func (r *Restic) Restore(ctx context.Context, snapshotID, target string, includes []string, verify bool) error {
-	args := []string{"restore", snapshotID, "--target", target}
+	parts, err := r.planRestore(ctx, snapshotID, includes)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range parts {
+		args := []string{"restore", snapshotID + ":" + p.base, "--target", filepath.Join(target, filepath.FromSlash(p.base))}
+		for _, inc := range p.includes {
+			args = append(args, "--include", includePattern(inc))
+		}
+		if verify {
+			args = append(args, "--verify")
+		}
+		if _, err := r.run(ctx, args...); err != nil {
+			// Un errore in una cartella non impedisce di ripristinare le altre.
+			errs = append(errs, err)
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// planRestore legge dallo snapshot le cartelle salvate e ne ricava le
+// esecuzioni necessarie.
+func (r *Restic) planRestore(ctx context.Context, snapshotID string, includes []string) ([]restorePart, error) {
+	out, err := r.run(ctx, "snapshots", "--json", snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	var snaps []Snapshot
+	if err := json.Unmarshal(out, &snaps); err != nil {
+		return nil, err
+	}
+	if len(snaps) != 1 {
+		return nil, fmt.Errorf("versione %s non trovata", snapshotID)
+	}
+	above := foldersAbove(snaps[0].Paths)
+	nodes, err := r.List(ctx, snapshotID, above...)
+	if err != nil {
+		return nil, err
+	}
+	var items []string
+	for _, n := range nodes {
+		if !slices.Contains(above, n.Path) {
+			items = append(items, n.Path)
+		}
+	}
+	return splitRestore(items, includes)
+}
+
+// foldersAbove restituisce le cartelle dello snapshot che contengono i percorsi
+// salvati senza farne parte. La radice "/" c'è sempre.
+func foldersAbove(paths []string) []string {
+	var roots []string
+	for _, p := range paths {
+		// restic salva "C:\Users" come "/C/Users".
+		p = strings.ReplaceAll(p, `\`, "/")
+		if len(p) >= 2 && p[1] == ':' {
+			p = p[:1] + p[2:]
+		}
+		roots = append(roots, path.Clean("/"+p))
+	}
+	above := []string{"/"}
+	for _, root := range roots {
+		for d := path.Dir(root); d != "/"; d = path.Dir(d) {
+			// Una cartella dentro un altro percorso salvato fa parte del backup.
+			saved := slices.ContainsFunc(roots, func(o string) bool { return inside(d, o) })
+			if !saved && !slices.Contains(above, d) {
+				above = append(above, d)
+			}
+		}
+	}
+	slices.Sort(above)
+	return above
+}
+
+// inside indica se p è dir o si trova dentro dir.
+func inside(p, dir string) bool {
+	return dir == "/" || p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// splitRestore raggruppa per cartella base gli elementi da ripristinare. items
+// sono gli elementi salvati; senza includes si ripristinano tutti.
+func splitRestore(items, includes []string) ([]restorePart, error) {
+	if len(includes) == 0 {
+		includes = []string{"/"}
+	}
+	byBase := map[string][]string{}
+	add := func(item, p string) {
+		base := path.Dir(item)
+		rel := "/" + strings.TrimPrefix(strings.TrimPrefix(p, base), "/")
+		if !slices.Contains(byBase[base], rel) {
+			byBase[base] = append(byBase[base], rel)
+		}
+	}
 	for _, inc := range includes {
-		args = append(args, "--include", includePattern(inc))
+		inc = snapshotDir(inc)
+		found := false
+		for _, it := range items {
+			switch {
+			case inside(it, inc): // scelta una cartella superiore, o l'elemento stesso
+				add(it, it)
+				found = true
+			case inside(inc, it):
+				add(it, inc)
+				found = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("%s non è presente in questa versione", inc)
+		}
 	}
-	if verify {
-		args = append(args, "--verify")
+	var parts []restorePart
+	for base, incs := range byBase {
+		slices.Sort(incs)
+		parts = append(parts, restorePart{base, incs})
 	}
-	_, err := r.run(ctx, args...)
-	return err
+	slices.SortFunc(parts, func(a, b restorePart) int { return strings.Compare(a.base, b.base) })
+	return parts, nil
 }
 
 // Stats restituisce la dimensione dei dati salvati (dopo deduplica e compressione).
