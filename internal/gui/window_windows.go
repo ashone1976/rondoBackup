@@ -29,7 +29,7 @@ func (u *ui) makeSections() {
 		{title: "Lavori di backup", glyph: glyphJobs, build: u.jobsWidgets},
 		{title: "Ripristino", glyph: glyphRestore, build: u.restoreWidgets},
 		{title: "Unità cifrata", glyph: glyphLock, build: u.vaultWidgets},
-		{title: "Destinazione", glyph: glyphCloud, build: u.storageWidgets},
+		{title: "Destinazioni", glyph: glyphCloud, build: u.storageWidgets},
 		{title: "Notifiche email", glyph: glyphMail, build: u.mailWidgets},
 		{title: "Impostazioni", glyph: glyphSettings, build: u.settingsWidgets},
 		{title: "Registro", glyph: glyphLog, build: u.logWidgets},

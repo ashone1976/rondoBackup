@@ -77,6 +77,7 @@ func (r *Restic) sshCommand() string {
 		"-o", "IdentitiesOnly=yes",
 		"-o", "PasswordAuthentication=no",
 		"-o", "StrictHostKeyChecking=yes",
+		"-o", "ConnectTimeout=20",
 		"-o", q("UserKnownHostsFile=" + r.KnownHosts),
 		"-o", q("GlobalKnownHostsFile=" + r.KnownHosts),
 		"-o", "ServerAliveInterval=60",

@@ -17,7 +17,7 @@
   <button data-tab="jobs">Lavori di backup</button>
   <button data-tab="restore">Ripristino</button>
   <button data-tab="vault">Unità cifrata</button>
-  <button data-tab="storage">Destinazione</button>
+  <button data-tab="storage">Destinazioni</button>
   <button data-tab="mail">Notifiche email</button>
   <button data-tab="settings">Impostazioni</button>
   <button data-tab="log">Registro</button>
@@ -62,6 +62,11 @@
     <fieldset><legend>Cartelle da salvare</legend>
       <ul id="job-paths" class="paths"></ul>
       <button type="button" id="job-add-path" class="secondary small">+ Aggiungi cartella</button>
+    </fieldset>
+
+    <fieldset><legend>Dove salvare</legend>
+      <div id="job-dests" class="row gap wrap"></div>
+      <p class="muted small">Ogni destinazione tiene una copia completa e indipendente: se una non risponde, il backup va avanti sulle altre.</p>
     </fieldset>
 
     <fieldset><legend>Esclusioni</legend>
@@ -119,6 +124,7 @@
   <h2>Ripristino</h2>
   <div class="card">
     <div class="row gap wrap">
+      <label>Da <select id="rs-dest"></select></label>
       <label>Lavoro <select id="rs-job"></select></label>
       <button id="rs-load" class="secondary">Carica versioni</button>
     </div>
@@ -144,7 +150,7 @@
 <!-- UNITÀ CIFRATA -->
 <section id="tab-vault" class="tab">
   <h2>Unità cifrata</h2>
-  <p class="muted">Una cartella dello Storage Box che compare come disco in Esplora risorse. I file sono cifrati sul PC prima di partire (contenuto e nomi): sul server non esiste mai nulla in chiaro. Richiede <b>WinFsp</b> installato (una volta, da <span class="mono">winfsp.dev</span>).</p>
+  <p class="muted">Una cartella di una delle tue destinazioni che compare come disco in Esplora risorse. I file sono cifrati sul PC prima di partire (contenuto e nomi): sul server non esiste mai nulla in chiaro. Richiede <b>WinFsp</b> installato (una volta, da <span class="mono">winfsp.dev</span>).</p>
 
   <div id="v-unlock" class="card hidden">
     <h3>Sblocca</h3>
@@ -175,12 +181,15 @@
         <button type="submit" class="secondary">Cambia</button>
       </form>
     </details>
-    <details class="top-space"><summary>Cartella remota, lettera e cache</summary>
-      <p class="muted small">Da cambiare solo a unità bloccata, per esempio dopo aver spostato i file su un sub-account. La chiave non cambia.</p>
+    <details class="top-space"><summary>Dove sta l'unità, lettera e cache</summary>
+      <p class="muted small">L'unità sta su una destinazione alla volta. Per cambiarla, RondoBackup la chiude, copia i file già cifrati e la riapre. I file nella vecchia posizione restano. La chiave non cambia.</p>
       <form id="v-settings-form" class="row gap wrap">
-        <label class="grow">Cartella sullo Storage Box <input name="path" class="mono"></label>
+        <label>Destinazione <select name="destination"></select></label>
+        <label class="check"><input type="checkbox" name="copy_files" checked> copia lì anche i file</label>
+        <label class="grow">Cartella remota <input name="path" class="mono"></label>
         <label>Lettera <input name="drive" size="2" maxlength="1" class="num"></label>
         <label>Cache max <input name="cache_max_size" class="num"></label>
+        <label>Codice <input name="code" type="password" autocomplete="off" required></label>
         <button type="submit" class="secondary">Salva</button>
       </form>
     </details>
@@ -202,7 +211,8 @@
   <form id="v-create" class="card hidden">
     <h3>Crea l'unità cifrata</h3>
     <div class="row gap wrap">
-      <label class="grow">Cartella sullo Storage Box <input name="path" class="mono" placeholder="rondovault/pc"></label>
+      <label>Destinazione <select name="destination"></select></label>
+      <label class="grow">Cartella remota <input name="path" class="mono" placeholder="rondovault/pc"></label>
       <label>Lettera unità <input name="drive" value="R" size="2" maxlength="1" class="num"></label>
       <label>Cache locale max <input name="cache_max_size" value="10G" class="num"></label>
     </div>
@@ -218,15 +228,22 @@
 
 <!-- DESTINAZIONE -->
 <section id="tab-storage" class="tab">
-  <h2>Destinazione: Hetzner Storage Box</h2>
+  <h2>Destinazioni</h2>
+  <p class="muted">Fino a 3 posti indipendenti dove salvare: uno Storage Box, un NAS in casa o remoto, un altro server con SSH. In ogni lavoro scegli quali usare.</p>
+  <div class="card row gap wrap">
+    <label>Destinazione <select id="st-dest"></select></label>
+    <button id="st-add" type="button">Aggiungi destinazione</button>
+    <button id="st-remove" type="button" class="danger">Togli</button>
+  </div>
   <ol class="steps">
     <li class="card">
       <h3>1. Dati di accesso</h3>
-      <p class="muted small">Consigliato: crea nel pannello Hetzner un <b>sub-account</b> dedicato a questo PC, con SSH attivo. Così questo PC non può vedere né cancellare i backup di Proxmox.</p>
+      <p class="muted small">Meglio un utente dedicato a questo PC, con SSH/SFTP attivo: così non vede né cancella i backup degli altri. La porta è 23 per lo Storage Box, di solito 22 per NAS e server.</p>
       <form id="storage-form" class="row gap wrap">
-        <label class="grow">Host <input name="host" placeholder="u123456.your-storagebox.de" required></label>
-        <label>Porta <input name="port" type="number" value="23" class="num"></label>
-        <label>Utente <input name="user" placeholder="u123456-sub1" required></label>
+        <label>Nome <input name="name" placeholder="NAS di casa" required></label>
+        <label class="grow">Indirizzo <input name="host" placeholder="192.168.1.20" required></label>
+        <label>Porta <input name="port" type="number" value="22" class="num"></label>
+        <label>Utente <input name="user" required></label>
         <label class="grow">Cartella remota <input name="path" class="mono" placeholder="rondobackup/pc"></label>
         <label>Compressione <select name="compression"><option value="auto">Automatica</option><option value="max">Massima</option><option value="off">Nessuna</option></select></label>
         <label>Limite upload KiB/s <input name="limit_upload_kib" type="number" min="0" value="0" class="num"></label>
@@ -235,14 +252,14 @@
     </li>
     <li class="card">
       <h3>2. Verifica l'identità del server</h3>
-      <p class="muted small">Confronta l'impronta con quella pubblicata da Hetzner nella documentazione dello Storage Box. Una volta confermata, ogni connessione verso un server con chiave diversa viene bloccata.</p>
+      <p class="muted small">Confronta l'impronta con quella del server: per lo Storage Box la pubblica Hetzner, per un NAS leggila la prima volta dalla rete di casa. Una volta confermata, ogni connessione verso un server con chiave diversa viene bloccata.</p>
       <div class="row gap wrap"><button id="st-probe" class="secondary">Leggi impronta</button><span id="st-fp" class="mono"></span><button id="st-confirm" class="hidden">Confermo, è corretta</button></div>
     </li>
     <li class="card">
       <h3>3. Chiave SSH del PC</h3>
-      <p class="muted small">Il PC accede con una chiave Ed25519 propria. Inserisci una volta la password dello Storage Box (o del sub-account) per installarla: la password non viene salvata.</p>
+      <p class="muted small">Il PC accede con una chiave Ed25519 propria. Inserisci una volta la password dell'utente per installarla: la password non viene salvata. Se il server non lo permette, aggiungi tu la chiave pubblica.</p>
       <div class="row gap wrap">
-        <input id="st-pw" type="password" placeholder="Password Storage Box" autocomplete="off">
+        <input id="st-pw" type="password" placeholder="Password dell'utente" autocomplete="off">
         <button id="st-install">Installa chiave</button>
         <button id="st-test" class="secondary">Prova accesso</button>
       </div>
@@ -250,7 +267,7 @@
     </li>
     <li class="card">
       <h3>4. Repository cifrato</h3>
-      <p class="muted small">Il repository è cifrato con una password casuale a 256 bit, salvata su questo PC protetta da Windows. Riceverai un <b>kit di recupero</b>: stampalo e conservalo lontano dal PC. Senza di esso, se perdi il PC, i backup non si possono aprire.</p>
+      <p class="muted small">Ogni destinazione ha un repository cifrato con una password sua, casuale a 256 bit, salvata su questo PC protetta da Windows. Riceverai un <b>kit di recupero</b>: stampalo e conservalo lontano dal PC. Senza di esso, se perdi il PC, i backup non si possono aprire.</p>
       <div class="row gap wrap">
         <button id="st-create">Crea nuovo repository</button>
         <span class="muted">oppure</span>
@@ -259,7 +276,7 @@
       </div>
       <div id="st-repo-ok" class="hidden top-space">
         <span class="badge ok">Repository collegato</span>
-        <a id="st-kit" class="button secondary small" href="/api/repo/kit">Scarica kit di recupero</a>
+        <a id="st-kit" class="button secondary small" href="#">Scarica kit di recupero</a>
       </div>
     </li>
   </ol>

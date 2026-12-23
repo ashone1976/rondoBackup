@@ -1,6 +1,6 @@
-// Package sshsetup prepara l'accesso SSH allo Storage Box: genera la chiave
+// Package sshsetup prepara l'accesso SSH alle destinazioni: genera la chiave
 // Ed25519 del PC, fissa la chiave del server (known_hosts) e installa la
-// chiave pubblica sullo Storage Box usando la password una sola volta.
+// chiave pubblica sul server usando la password una sola volta.
 package sshsetup
 
 import (
@@ -140,7 +140,7 @@ func HashKnownHosts(path string) (changed bool, err error) {
 	return true, os.Rename(tmp, path)
 }
 
-func clientConfig(user string, auth ssh.AuthMethod, knownHostsPath string) (*ssh.ClientConfig, error) {
+func clientConfig(user, knownHostsPath string, auth ...ssh.AuthMethod) (*ssh.ClientConfig, error) {
 	cb, err := knownhosts.New(knownHostsPath)
 	if err != nil {
 		return nil, fmt.Errorf("chiave del server non ancora confermata: %w", err)
@@ -151,7 +151,7 @@ func clientConfig(user string, auth ssh.AuthMethod, knownHostsPath string) (*ssh
 	}
 	return &ssh.ClientConfig{
 		User:            user,
-		Auth:            []ssh.AuthMethod{auth},
+		Auth:            auth,
 		HostKeyCallback: cb,
 		// Il server offre più tipi di chiave (RSA, ECDSA, Ed25519): bisogna
 		// chiedere proprio il tipo fissato in known_hosts, altrimenti il
@@ -188,17 +188,31 @@ func PinnedAlgorithms(knownHostsPath string) ([]string, error) {
 	return algos, nil
 }
 
-// InstallKey installa la chiave pubblica sullo Storage Box con il comando
-// "install-ssh-key" di Hetzner, autenticandosi con la password (che non viene
-// salvata). Dopo questo passo l'accesso avviene solo con la chiave.
+// installScript aggiunge la chiave letta da stdin a ~/.ssh/authorized_keys, se
+// non c'è già, senza toccare le altre.
+const installScript = `umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r k && mkdir -p "$HOME/.ssh" && touch "$f" && ` +
+	`{ grep -qxF "$k" "$f" || { [ ! -s "$f" ] || [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"; printf '%s\n' "$k" >> "$f"; }; }`
+
+// InstallKey installa la chiave pubblica sul server, autenticandosi con la
+// password (che non viene salvata). Sullo Storage Box usa il comando
+// "install-ssh-key" di Hetzner, sugli altri server aggiunge la chiave ad
+// authorized_keys. Dopo questo passo l'accesso avviene solo con la chiave.
 func InstallKey(host string, port int, user, password, knownHostsPath, pubLine string) error {
-	cfg, err := clientConfig(user, ssh.Password(password), knownHostsPath)
+	// Molti NAS chiedono la password solo con il metodo "keyboard-interactive".
+	ask := ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+		answers := make([]string, len(questions))
+		for i := range answers {
+			answers[i] = password
+		}
+		return answers, nil
+	})
+	cfg, err := clientConfig(user, knownHostsPath, ssh.Password(password), ask)
 	if err != nil {
 		return err
 	}
 	c, err := ssh.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)), cfg)
 	if err != nil {
-		return fmt.Errorf("accesso con password fallito (verifica che SSH sia attivo sullo Storage Box): %w", err)
+		return fmt.Errorf("accesso con password fallito (verifica utente, password e che SSH sia attivo sul server): %w", err)
 	}
 	defer c.Close()
 	s, err := c.NewSession()
@@ -210,10 +224,23 @@ func InstallKey(host string, port int, user, password, knownHostsPath, pubLine s
 	var out bytes.Buffer
 	s.Stdout = &out
 	s.Stderr = &out
-	if err := s.Run("install-ssh-key"); err != nil {
-		return fmt.Errorf("install-ssh-key fallito: %v %s", err, strings.TrimSpace(out.String()))
+	cmd := installScript
+	if strings.HasSuffix(strings.ToLower(host), ".your-storagebox.de") {
+		cmd = "install-ssh-key"
+	}
+	if err := s.Run(cmd); err != nil {
+		return fmt.Errorf("la password è giusta, ma il server non permette di installare la chiave da qui: copia la chiave pubblica e aggiungila tu alle chiavi autorizzate dell'utente (%v %s)", err, strings.TrimSpace(out.String()))
 	}
 	return nil
+}
+
+// Reachable verifica che il server risponda, senza autenticarsi.
+func Reachable(host string, port int) error {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 15*time.Second)
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }
 
 // TestKey verifica che l'accesso con la chiave funzioni.
@@ -226,7 +253,7 @@ func TestKey(host string, port int, user, privPath, knownHostsPath string) error
 	if err != nil {
 		return err
 	}
-	cfg, err := clientConfig(user, ssh.PublicKeys(signer), knownHostsPath)
+	cfg, err := clientConfig(user, knownHostsPath, ssh.PublicKeys(signer))
 	if err != nil {
 		return err
 	}

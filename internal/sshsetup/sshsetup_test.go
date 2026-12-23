@@ -53,3 +53,28 @@ func TestHashedKnownHostsStillPins(t *testing.T) {
 		}
 	}
 }
+
+// La chiave si aggiunge una volta sola, senza toccare quelle che ci sono già.
+func TestInstallScriptKeepsOtherKeys(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("serve sh")
+	}
+	home := t.TempDir()
+	f := filepath.Join(home, ".ssh", "authorized_keys")
+	run := func(key string) {
+		cmd := exec.Command(sh, "-c", installScript)
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		cmd.Stdin = strings.NewReader(key + "\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	run("ssh-ed25519 AAA uno")
+	_ = os.WriteFile(f, []byte("ssh-ed25519 AAA uno\nssh-rsa BBB altra"), 0o600) // senza a capo finale
+	run("ssh-ed25519 CCC due")
+	run("ssh-ed25519 CCC due")
+	if b, _ := os.ReadFile(f); string(b) != "ssh-ed25519 AAA uno\nssh-rsa BBB altra\nssh-ed25519 CCC due\n" {
+		t.Errorf("authorized_keys: %q", b)
+	}
+}

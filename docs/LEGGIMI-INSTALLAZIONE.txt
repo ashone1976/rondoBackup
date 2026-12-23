@@ -8,10 +8,12 @@ RONDOBACKUP - INSTALLAZIONE
    vicino all'orologio, e si apre la finestra con la Guida.
 4. Segui la Guida passo per passo: destinazione, repository, primo lavoro di backup.
 5. STAMPA IL KIT DI RECUPERO quando richiesto e conservalo lontano dal PC.
+   Se usi più destinazioni (fino a 3), ognuna ha il suo kit.
 
 Per disinstallare: doppio clic su "disinstalla.cmd".
 
 Requisiti: Windows 10/11 64 bit con "Client OpenSSH" (già presente di serie).
+Destinazioni: Hetzner Storage Box, NAS o altro server con SSH/SFTP attivo.
 Per l'unità cifrata (R:) serve anche WinFsp: https://winfsp.dev/rel/ (installazione una tantum).
 
 Verifica integrità dei file: confronta gli hash con SHA256SUMS.txt

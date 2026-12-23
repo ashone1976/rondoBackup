@@ -93,13 +93,14 @@ func (m *nodeModel) SetChecked(row int, on bool) error {
 
 func (u *ui) restoreWidgets() []Widget {
 	var (
-		jobCB            *walk.ComboBox
+		destCB, jobCB    *walk.ComboBox
 		snapTV, nodeTV   *walk.TableView
 		snapInfo, where  *walk.Label
 		selInfo, status  *walk.Label
 		target           *walk.LineEdit
 		jobIDs           []string
 		cur              *engine.Snapshot
+		curDest          string // destinazione della versione aperta
 		dir              string
 		loadingSnapshots bool
 	)
@@ -111,6 +112,12 @@ func (u *ui) restoreWidgets() []Widget {
 		jobNames = append(jobNames, j.Name)
 		jobIDs = append(jobIDs, j.ID)
 		names[j.ID] = j.Name
+	}
+	var destNames, destIDs []string
+	for _, d := range cfg.Destinations {
+		if d.Initialized {
+			destNames, destIDs = append(destNames, d.Name), append(destIDs, d.ID)
+		}
 	}
 	sm := &snapModel{names: names}
 	nm := &nodeModel{sel: map[string]bool{}}
@@ -147,12 +154,12 @@ func (u *ui) restoreWidgets() []Widget {
 		if cur == nil {
 			return
 		}
-		snap := cur.ID
+		snap, dest := cur.ID, curDest
 		setStatus("Lettura della cartella…", false)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			nodes, err := u.a.ListFiles(ctx, snap, d)
+			nodes, err := u.a.ListFiles(ctx, dest, snap, d)
 			u.wapp.Synchronize(func() {
 				if !alive(nodeTV) || cur == nil || cur.ID != snap {
 					return
@@ -183,18 +190,35 @@ func (u *ui) restoreWidgets() []Widget {
 		if loadingSnapshots {
 			return
 		}
+		if len(destIDs) == 0 {
+			setStatus("Nessuna destinazione pronta: completala nella pagina «Destinazioni».", true)
+			return
+		}
 		loadingSnapshots = true
+		dest := destIDs[max(0, destCB.CurrentIndex())]
+		// Le versioni di un'altra destinazione non valgono più.
+		cur, curDest, dir = nil, dest, ""
+		sm.snaps, nm.nodes, nm.sel = nil, nil, map[string]bool{}
+		sm.PublishRowsReset()
+		nm.PublishRowsReset()
+		updateSel()
+		_ = snapInfo.SetText("Scegli una versione qui sopra.")
+		_ = where.SetText("Cartella: /")
 		job := jobIDs[max(0, jobCB.CurrentIndex())]
-		setStatus("Lettura delle versioni dal repository…", false)
+		destCB.SetEnabled(false)
+		jobCB.SetEnabled(false)
+		setStatus("Lettura delle versioni da "+destNames[max(0, destCB.CurrentIndex())]+"…", false)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			snaps, err := u.a.Snapshots(ctx, job)
+			snaps, err := u.a.Snapshots(ctx, dest, job)
 			u.wapp.Synchronize(func() {
 				loadingSnapshots = false
 				if !alive(snapTV) {
 					return
 				}
+				destCB.SetEnabled(true)
+				jobCB.SetEnabled(true)
 				if err != nil {
 					setStatus(err.Error(), true)
 					return
@@ -253,9 +277,9 @@ func (u *ui) restoreWidgets() []Widget {
 		if walk.MsgBox(u.mw, "Ripristino", "Ripristinare "+what+" in\n"+t+"?\n\nI file già presenti con lo stesso nome verranno sovrascritti.", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != walk.DlgCmdYes {
 			return
 		}
-		snap := cur.ID
+		snap, dest := cur.ID, curDest
 		go func() {
-			err := u.a.Restore(snap, t, includes)
+			err := u.a.Restore(dest, snap, t, includes)
 			if err != nil {
 				u.a.Logf("ripristino fallito: %v", err)
 			} else {
@@ -300,8 +324,10 @@ func (u *ui) restoreWidgets() []Widget {
 		Label{AssignTo: &status, TextColor: u.th.muted},
 		u.card("1. Scegli la versione", nil, true, 40,
 			Composite{Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
+				Label{Text: "Da"},
+				ComboBox{AssignTo: &destCB, Model: destNames, CurrentIndex: min(0, len(destNames)-1), OnCurrentIndexChanged: loadSnaps, MinSize: Size{Width: 160}},
 				Label{Text: "Lavoro"},
-				ComboBox{AssignTo: &jobCB, Model: jobNames, CurrentIndex: 0, OnCurrentIndexChanged: loadSnaps, MinSize: Size{Width: 220}},
+				ComboBox{AssignTo: &jobCB, Model: jobNames, CurrentIndex: 0, OnCurrentIndexChanged: loadSnaps, MinSize: Size{Width: 160}},
 				loadW,
 				HSpacer{},
 			}},

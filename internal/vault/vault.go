@@ -1,4 +1,4 @@
-// Package vault monta una cartella dello Storage Box come unità cifrata
+// Package vault monta una cartella di una destinazione come unità cifrata
 // (es. R:) usando rclone crypt su SFTP e WinFsp.
 //
 // Cifratura: rclone crypt (XSalsa20-Poly1305 per i contenuti, EME/AES-256 per
@@ -12,6 +12,7 @@
 package vault
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/aes"
@@ -224,6 +225,92 @@ func (r *Rclone) Check(ctx context.Context, s *Secret) error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("cartella remota non raggiungibile: %v %s", err, lastLines(string(out)))
 	}
+	return nil
+}
+
+// CopyProgress è l'avanzamento di una copia tra destinazioni.
+type CopyProgress struct {
+	Bytes      int64 `json:"bytes"`
+	TotalBytes int64 `json:"totalBytes"`
+	Files      int64 `json:"transfers"`
+	TotalFiles int64 `json:"totalTransfers"`
+	ETA        int64 `json:"eta"`
+}
+
+// Percent restituisce la percentuale copiata.
+func (p CopyProgress) Percent() float64 {
+	if p.TotalBytes == 0 {
+		return 0
+	}
+	return float64(p.Bytes) / float64(p.TotalBytes) * 100
+}
+
+// sftpEnv definisce un remoto rclone con quel nome.
+func (rm Remote) sftpEnv(name string) []string {
+	p := "RCLONE_CONFIG_" + name + "_"
+	env := []string{
+		p + "TYPE=sftp",
+		p + "HOST=" + rm.Host,
+		p + "PORT=" + strconv.Itoa(rm.Port),
+		p + "USER=" + rm.User,
+		p + "KEY_FILE=" + rm.KeyFile,
+		p + "KNOWN_HOSTS_FILE=" + rm.KnownHosts,
+		p + "DISABLE_HASHCHECK=true",
+		p + "SHELL_TYPE=none",
+		p + "ASK_PASSWORD=false",
+	}
+	if rm.HostKeyAlg != "" {
+		env = append(env, p+"HOST_KEY_ALGORITHMS="+rm.HostKeyAlg)
+	}
+	return env
+}
+
+// CopyTo copia la cartella cifrata, così com'è, su un'altra destinazione. I
+// file già presenti e uguali vengono saltati, quindi una copia interrotta
+// riprende da dove era. Nella destinazione non viene cancellato nulla.
+func (r *Rclone) CopyTo(ctx context.Context, to *Rclone, progress func(CopyProgress)) error {
+	cmd := exec.CommandContext(ctx, r.Bin, "copy", "SRC:"+r.Remote.Path, "DST:"+to.Remote.Path,
+		"--create-empty-src-dirs", "--use-json-log", "--log-level", "NOTICE", "--stats", "1s", "--stats-log-level", "NOTICE")
+	cmd.Env = append(os.Environ(), "RCLONE_CONFIG="+os.DevNull)
+	cmd.Env = append(cmd.Env, r.Remote.sftpEnv("SRC")...)
+	cmd.Env = append(cmd.Env, to.Remote.sftpEnv("DST")...)
+	hideWindow(cmd)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	bindToParent(cmd)
+	var problems []string
+	sc := bufio.NewScanner(stderr)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var m struct {
+			Level string        `json:"level"`
+			Msg   string        `json:"msg"`
+			Stats *CopyProgress `json:"stats"`
+		}
+		switch {
+		case json.Unmarshal(sc.Bytes(), &m) != nil:
+			problems = append(problems, sc.Text())
+		case m.Stats != nil:
+			if progress != nil {
+				progress(*m.Stats)
+			}
+		case m.Level != "notice":
+			problems = append(problems, strings.TrimSpace(m.Msg))
+		}
+		if len(problems) > 50 {
+			problems = problems[len(problems)-50:]
+		}
+	}
+	_, _ = io.Copy(io.Discard, stderr)
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("copia dei file non riuscita: %v %s", err, lastLines(strings.Join(problems, "\n")))
+	}
+	r.logf("copia completata in %s", to.Remote.Path)
 	return nil
 }
 

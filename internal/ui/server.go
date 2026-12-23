@@ -89,14 +89,15 @@ func (s *Server) routes() http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/status", s.status)
 	api.HandleFunc("POST /api/storage", s.saveStorage)
-	api.HandleFunc("POST /api/storage/probe", s.probe)
-	api.HandleFunc("POST /api/storage/confirm", s.confirm)
 	api.HandleFunc("POST /api/storage/pubkey", s.pubkey)
-	api.HandleFunc("POST /api/storage/install", s.install)
-	api.HandleFunc("POST /api/storage/test", s.testKey)
-	api.HandleFunc("POST /api/repo/create", s.createRepo)
-	api.HandleFunc("POST /api/repo/connect", s.connectRepo)
-	api.HandleFunc("GET /api/repo/kit", s.kit)
+	api.HandleFunc("DELETE /api/storage/{id}", s.removeStorage)
+	api.HandleFunc("POST /api/storage/{id}/probe", s.probe)
+	api.HandleFunc("POST /api/storage/{id}/confirm", s.confirm)
+	api.HandleFunc("POST /api/storage/{id}/install", s.install)
+	api.HandleFunc("POST /api/storage/{id}/test", s.testKey)
+	api.HandleFunc("POST /api/repo/{id}/create", s.createRepo)
+	api.HandleFunc("POST /api/repo/{id}/connect", s.connectRepo)
+	api.HandleFunc("GET /api/repo/{id}/kit", s.kit)
 	api.HandleFunc("POST /api/jobs", s.saveJob)
 	api.HandleFunc("DELETE /api/jobs/{id}", s.deleteJob)
 	api.HandleFunc("POST /api/jobs/{id}/run", s.runJob)
@@ -233,8 +234,12 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		}
 		jobs = append(jobs, jv)
 	}
-	storage := cfg.Storage
-	storage.RepoPasswordEnc = ""
+	if cfg.Destinations == nil { // il pannello si aspetta una lista, non null
+		cfg.Destinations = []config.Storage{}
+	}
+	for i := range cfg.Destinations {
+		cfg.Destinations[i].RepoPasswordEnc = ""
+	}
 	smtp := cfg.SMTP
 	hasSMTPPw := smtp.PasswordEnc != ""
 	smtp.PasswordEnc = ""
@@ -245,7 +250,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	overall, msg := a.OverallStatus()
 	writeJSON(w, map[string]any{
 		"hostname":          a.Hostname,
-		"storage":           storage,
+		"destinations":      cfg.Destinations,
+		"max_destinations":  config.MaxDestinations,
 		"smtp":              smtp,
 		"smtp_has_password": hasSMTPPw,
 		"maintenance":       cfg.Maintenance,
@@ -253,7 +259,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"autostart_admin":   cfg.AutostartAdmin,
 		"jobs":              jobs,
 		"run":               run,
-		"state":             map[string]any{"last_prune": st.LastPrune, "last_check": st.LastCheck, "last_check_status": st.LastCheckStatus},
+		"state":             map[string]any{"dests": st.Dests},
 		"ready_error":       ready,
 		"elevated":          platform.IsElevated(),
 		"restic":            platform.FindRestic(),
@@ -264,7 +270,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"data_dir":          a.DataDir(),
 		"vault":             a.VaultStatus(),
 		"update":            a.UpdateStatus(),
-		"vault_config":      map[string]string{"path": cfg.Vault.Path, "drive": cfg.Vault.Drive, "cache_max_size": cfg.Vault.CacheMaxSize},
+		"vault_config":      map[string]string{"destination": cfg.Vault.Destination, "path": cfg.Vault.Path, "drive": cfg.Vault.Drive, "cache_max_size": cfg.Vault.CacheMaxSize},
 	})
 }
 
@@ -272,6 +278,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) saveStorage(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		ID             string `json:"id"`
+		Name           string `json:"name"`
 		Host           string `json:"host"`
 		Port           int    `json:"port"`
 		User           string `json:"user"`
@@ -283,8 +291,16 @@ func (s *Server) saveStorage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	err := s.App.SaveStorage(config.Storage{Host: in.Host, Port: in.Port, User: in.User, Path: in.Path, Compression: in.Compression, LimitUploadKiB: in.LimitUploadKiB})
+	id, err := s.App.SaveDestination(config.Storage{ID: in.ID, Name: in.Name, Host: in.Host, Port: in.Port, User: in.User, Path: in.Path, Compression: in.Compression, LimitUploadKiB: in.LimitUploadKiB})
 	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"id": id})
+}
+
+func (s *Server) removeStorage(w http.ResponseWriter, r *http.Request) {
+	if err := s.App.RemoveDestination(r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -292,7 +308,7 @@ func (s *Server) saveStorage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
-	fp, err := s.App.ProbeHostKey()
+	fp, err := s.App.ProbeHostKey(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -308,7 +324,7 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.App.ConfirmHostKey(in.Fingerprint); err != nil {
+	if err := s.App.ConfirmHostKey(r.PathValue("id"), in.Fingerprint); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -332,7 +348,7 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.App.InstallKey(in.Password); err != nil {
+	if err := s.App.InstallKey(r.PathValue("id"), in.Password); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -340,7 +356,7 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) testKey(w http.ResponseWriter, r *http.Request) {
-	if err := s.App.TestKey(); err != nil {
+	if err := s.App.TestKey(r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -348,11 +364,11 @@ func (s *Server) testKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.App.CreateRepo(); err != nil {
+	if _, err := s.App.CreateRepo(r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}
-	kit, err := s.App.RecoveryKit()
+	kit, err := s.App.RecoveryKit(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -368,7 +384,7 @@ func (s *Server) connectRepo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.App.ConnectRepo(in.Password); err != nil {
+	if err := s.App.ConnectRepo(r.PathValue("id"), in.Password); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -376,7 +392,7 @@ func (s *Server) connectRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kit(w http.ResponseWriter, r *http.Request) {
-	kit, err := s.App.RecoveryKit()
+	kit, err := s.App.RecoveryKit(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -405,20 +421,7 @@ func (s *Server) saveJob(w http.ResponseWriter, r *http.Request) {
 	}
 	j.Paths = cleanList(j.Paths)
 	j.Excludes = cleanList(j.Excludes)
-	if err := j.Validate(); err != nil {
-		writeErr(w, err)
-		return
-	}
-	err := s.App.UpdateConfig(func(c *config.Config) error {
-		for i := range c.Jobs {
-			if c.Jobs[i].ID == j.ID {
-				c.Jobs[i] = j
-				return nil
-			}
-		}
-		c.Jobs = append(c.Jobs, j)
-		return nil
-	})
+	err := s.App.UpdateConfig(func(c *config.Config) error { return c.PutJob(j) })
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -497,7 +500,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request) {
 // ---- ripristino ----
 
 func (s *Server) snapshots(w http.ResponseWriter, r *http.Request) {
-	snaps, err := s.App.Snapshots(r.Context(), r.URL.Query().Get("job"))
+	snaps, err := s.App.Snapshots(r.Context(), r.URL.Query().Get("dest"), r.URL.Query().Get("job"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -512,7 +515,7 @@ func (s *Server) ls(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("snapshot non valido"))
 		return
 	}
-	nodes, err := s.App.ListFiles(r.Context(), snap, r.URL.Query().Get("dir"))
+	nodes, err := s.App.ListFiles(r.Context(), r.URL.Query().Get("dest"), snap, r.URL.Query().Get("dir"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -540,6 +543,7 @@ func isHex(s string) bool {
 
 func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		Dest     string   `json:"dest"`
 		Snapshot string   `json:"snapshot"`
 		Target   string   `json:"target"`
 		Includes []string `json:"includes"`
@@ -561,7 +565,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go func() {
-		if err := s.App.Restore(in.Snapshot, in.Target, cleanList(in.Includes)); err != nil {
+		if err := s.App.Restore(in.Dest, in.Snapshot, in.Target, cleanList(in.Includes)); err != nil {
 			s.App.Logf("ripristino fallito: %v", err)
 		} else {
 			s.App.Logf("ripristino completato in %s", in.Target)
@@ -746,6 +750,7 @@ func (s *Server) relaunchAdmin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) vaultCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		Destination  string `json:"destination"`
 		Path         string `json:"path"`
 		Drive        string `json:"drive"`
 		CacheMaxSize string `json:"cache_max_size"`
@@ -755,7 +760,7 @@ func (s *Server) vaultCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	kit, err := s.App.VaultCreate(in.Path, in.Drive, in.CacheMaxSize, in.Code)
+	kit, err := s.App.VaultCreate(config.Vault{Destination: in.Destination, Path: in.Path, Drive: in.Drive, CacheMaxSize: in.CacheMaxSize}, in.Code)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -845,15 +850,18 @@ func (s *Server) vaultForget(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) vaultSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		Destination  string `json:"destination"`
 		Path         string `json:"path"`
 		Drive        string `json:"drive"`
 		CacheMaxSize string `json:"cache_max_size"`
+		Code         string `json:"code"`
+		CopyFiles    bool   `json:"copy_files"`
 	}
 	if err := readBody(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	if err := s.App.VaultSettings(in.Path, in.Drive, in.CacheMaxSize); err != nil {
+	if err := s.App.VaultSettings(config.Vault{Destination: in.Destination, Path: in.Path, Drive: in.Drive, CacheMaxSize: in.CacheMaxSize}, in.Code, in.CopyFiles); err != nil {
 		writeErr(w, err)
 		return
 	}

@@ -15,63 +15,83 @@ import (
 	"rondobackup/internal/sshsetup"
 )
 
-// cleanStorage sistema e controlla i dati della destinazione.
-func cleanStorage(in config.Storage) (config.Storage, error) {
-	in.Host = strings.TrimSpace(in.Host)
-	in.User = strings.TrimSpace(in.User)
-	in.Path = strings.TrimSpace(in.Path)
-	if in.Port == 0 {
-		in.Port = 23
-	}
-	if in.Compression == "" {
-		in.Compression = "auto"
-	}
-	return in, in.Validate()
-}
-
-// saveStorage salva i dati della destinazione. Se cambiano host, utente o
-// percorso, il repository va ricollegato.
-func (a *App) saveStorage(in config.Storage) error {
-	in, err := cleanStorage(in)
-	if err != nil {
-		return err
-	}
-	return a.store.Update(func(c *config.Config) error {
-		old := c.Storage
-		if old.Host != in.Host || old.Port != in.Port {
-			c.Storage.HostKeyFingerprint = ""
-			_ = os.Remove(a.knownHosts)
+// saveDestination aggiunge (ID vuoto) o modifica una destinazione e ne
+// restituisce l'ID.
+func (a *App) saveDestination(in config.Storage) (string, error) {
+	var id string
+	err := a.store.Update(func(c *config.Config) error {
+		newID, serverChanged, err := c.PutDestination(in)
+		if err != nil {
+			return err
 		}
-		if old.Host != in.Host || old.User != in.User || old.Path != in.Path || old.Port != in.Port {
-			c.Storage.Initialized = false
-			c.Storage.RepoPasswordEnc = ""
+		id = newID
+		if serverChanged {
+			_ = os.Remove(a.knownHosts(id))
 		}
-		c.Storage.Host, c.Storage.Port, c.Storage.User, c.Storage.Path = in.Host, in.Port, in.User, in.Path
-		c.Storage.Compression = in.Compression
-		c.Storage.LimitUploadKiB = in.LimitUploadKiB
 		return nil
 	})
+	if err == nil {
+		a.changed()
+	}
+	return id, err
+}
+
+// removeDestination toglie una destinazione da questo PC; i dati sul server restano.
+func (a *App) removeDestination(id string) error {
+	if a.busy() {
+		return ErrBusy
+	}
+	name := ""
+	if err := a.store.Update(func(c *config.Config) error {
+		name = c.DestName(id)
+		return c.RemoveDestination(id)
+	}); err != nil {
+		return err
+	}
+	_ = os.Remove(a.knownHosts(id))
+	a.mu.Lock()
+	delete(a.state.Dests, id)
+	for _, js := range a.state.Jobs {
+		delete(js.Dests, id)
+	}
+	a.saveStateLocked()
+	a.mu.Unlock()
+	a.logger.Printf("destinazione %q tolta", name)
+	a.changed()
+	return nil
 }
 
 // probeHostKey restituisce l'impronta della chiave del server da far confermare.
-func (a *App) probeHostKey() (string, error) {
-	s := a.store.Get().Storage
-	if s.Host == "" {
-		return "", errors.New("imposta prima l'host")
+func (a *App) probeHostKey(id string) (string, error) {
+	s, err := a.dest(id)
+	if err != nil {
+		return "", err
 	}
 	fp, _, err := sshsetup.Fingerprint(s.Host, s.Port)
 	return fp, err
 }
 
 // confirmHostKey fissa la chiave del server confermata dall'utente.
-func (a *App) confirmHostKey(fp string) error {
-	s := a.store.Get().Storage
-	if err := sshsetup.PinHostKey(a.knownHosts, s.Host, s.Port, fp); err != nil {
+func (a *App) confirmHostKey(id, fp string) error {
+	s, err := a.dest(id)
+	if err != nil {
 		return err
 	}
-	_ = platform.RestrictFile(a.knownHosts)
+	kh := a.knownHosts(id)
+	if err := sshsetup.PinHostKey(kh, s.Host, s.Port, fp); err != nil {
+		return err
+	}
+	_ = platform.RestrictFile(kh)
+	return a.updateDest(id, func(d *config.Storage) { d.HostKeyFingerprint = fp })
+}
+
+func (a *App) updateDest(id string, fn func(*config.Storage)) error {
 	return a.store.Update(func(c *config.Config) error {
-		c.Storage.HostKeyFingerprint = fp
+		d := c.Dest(id)
+		if d == nil {
+			return errors.New("destinazione inesistente")
+		}
+		fn(d)
 		return nil
 	})
 }
@@ -88,9 +108,12 @@ func (a *App) publicKey() (string, error) {
 	return pub, nil
 }
 
-// installKey installa la chiave pubblica sullo Storage Box con la password (non salvata).
-func (a *App) installKey(password string) error {
-	s := a.store.Get().Storage
+// installKey installa la chiave pubblica sul server con la password (non salvata).
+func (a *App) installKey(id, password string) error {
+	s, err := a.dest(id)
+	if err != nil {
+		return err
+	}
 	if s.HostKeyFingerprint == "" {
 		return errors.New("conferma prima l'impronta del server")
 	}
@@ -98,20 +121,29 @@ func (a *App) installKey(password string) error {
 	if err != nil {
 		return err
 	}
-	if err := sshsetup.InstallKey(s.Host, s.Port, s.User, password, a.knownHosts, pub); err != nil {
+	if err := sshsetup.InstallKey(s.Host, s.Port, s.User, password, a.knownHosts(id), pub); err != nil {
 		return err
 	}
-	if err := sshsetup.TestKey(s.Host, s.Port, s.User, a.keyFile, a.knownHosts); err != nil {
-		return err
+	if err := sshsetup.TestKey(s.Host, s.Port, s.User, a.keyFile, a.knownHosts(id)); err != nil {
+		return fmt.Errorf("la chiave è stata copiata ma il server non la accetta: %w", err)
 	}
 	a.logger.Printf("chiave SSH installata su %s@%s e accesso verificato", s.User, s.Host)
 	return nil
 }
 
 // testKey verifica l'accesso SSH con la chiave del PC.
-func (a *App) testKey() error {
-	s := a.store.Get().Storage
-	if err := sshsetup.TestKey(s.Host, s.Port, s.User, a.keyFile, a.knownHosts); err != nil {
+func (a *App) testKey(id string) error {
+	s, err := a.dest(id)
+	if err != nil {
+		return err
+	}
+	if s.HostKeyFingerprint == "" {
+		return errors.New("conferma prima l'impronta del server")
+	}
+	if _, err := a.publicKey(); err != nil {
+		return err
+	}
+	if err := sshsetup.TestKey(s.Host, s.Port, s.User, a.keyFile, a.knownHosts(id)); err != nil {
 		return err
 	}
 	a.logger.Printf("accesso SSH con chiave riuscito su %s@%s", s.User, s.Host)
@@ -120,30 +152,30 @@ func (a *App) testKey() error {
 
 // createRepo genera una password casuale a 256 bit e crea il repository.
 // Restituisce la password, da mostrare una sola volta nel kit di recupero.
-func (a *App) createRepo() (string, error) {
-	return a.connectRepo("", true)
+func (a *App) createRepo(id string) (string, error) {
+	return a.connectRepo(id, "", true)
 }
 
 // connectExisting collega un repository esistente con la sua password.
-func (a *App) connectExisting(password string) error {
+func (a *App) connectExisting(id, password string) error {
 	if strings.TrimSpace(password) == "" {
 		return errors.New("inserisci la password del repository")
 	}
-	_, err := a.connectRepo(password, false)
+	_, err := a.connectRepo(id, password, false)
 	return err
 }
 
-func (a *App) connectRepo(password string, create bool) (string, error) {
+func (a *App) connectRepo(id, password string, create bool) (string, error) {
 	if a.busy() {
 		return "", ErrBusy
 	}
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
-	s := a.store.Get().Storage
-	if s.HostKeyFingerprint == "" {
-		return "", errors.New("conferma prima l'impronta del server")
+	s, err := a.dest(id)
+	if err != nil {
+		return "", err
 	}
-	if err := a.testKey(); err != nil {
+	if err := a.testKey(id); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -178,28 +210,32 @@ func (a *App) connectRepo(password string, create bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = a.store.Update(func(c *config.Config) error {
-		c.Storage.RepoPasswordEnc = enc
-		c.Storage.Initialized = true
-		return nil
-	})
+	err = a.updateDest(id, func(d *config.Storage) { d.RepoPasswordEnc, d.Initialized = enc, true })
 	a.logger.Printf("repository collegato: %s (nuovo=%v)", r.Repo(), create)
 	a.changed()
 	return password, err
 }
 
 // revealPassword restituisce la password del repository (per il kit di recupero).
-func (a *App) revealPassword() (string, error) {
-	return secret.Unprotect(a.store.Get().Storage.RepoPasswordEnc)
-}
-
-// recoveryKit restituisce il testo del kit di recupero da stampare.
-func (a *App) recoveryKit() (string, error) {
-	pw, err := a.revealPassword()
+func (a *App) revealPassword(id string) (string, error) {
+	d, err := a.dest(id)
 	if err != nil {
 		return "", err
 	}
-	return kitText(a.store.Get().Storage, a.Hostname, pw), nil
+	if !d.Initialized {
+		return "", errors.New("prima crea o collega il repository di questa destinazione")
+	}
+	return secret.Unprotect(d.RepoPasswordEnc)
+}
+
+// recoveryKit restituisce il testo del kit di recupero di una destinazione.
+func (a *App) recoveryKit(id string) (string, error) {
+	pw, err := a.revealPassword(id)
+	if err != nil {
+		return "", err
+	}
+	d, err := a.dest(id)
+	return kitText(d, a.Hostname, pw), err
 }
 
 func kitText(s config.Storage, hostname, pw string) string {
@@ -207,7 +243,8 @@ func kitText(s config.Storage, hostname, pw string) string {
 	fmt.Fprintf(&b, "RONDOBACKUP - KIT DI RECUPERO\n")
 	fmt.Fprintf(&b, "Generato il %s sul PC %s\n\n", time.Now().Format("02/01/2006 15:04"), hostname)
 	fmt.Fprintf(&b, "CONSERVARE STAMPATO IN UN LUOGO SICURO, LONTANO DAL PC.\n")
-	fmt.Fprintf(&b, "Senza questa password i backup NON sono recuperabili da nessuno, nemmeno da Hetzner.\n\n")
+	fmt.Fprintf(&b, "Senza questa password i backup NON sono recuperabili da nessuno, nemmeno da chi gestisce il server.\n\n")
+	fmt.Fprintf(&b, "Destinazione:       %s\n", s.Name)
 	fmt.Fprintf(&b, "Repository restic:  sftp:%s@%s:%s\n", s.User, s.Host, s.Path)
 	fmt.Fprintf(&b, "Porta SSH:          %d\n", s.Port)
 	fmt.Fprintf(&b, "Impronta server:    %s\n", s.HostKeyFingerprint)
@@ -216,6 +253,6 @@ func kitText(s config.Storage, hostname, pw string) string {
 	fmt.Fprintf(&b, "  1. installare restic (https://restic.net)\n")
 	fmt.Fprintf(&b, "  2. restic -r sftp:%s@%s:%s -o sftp.command=\"ssh -p %d %s@%s -s sftp\" snapshots\n", s.User, s.Host, s.Path, s.Port, s.User, s.Host)
 	fmt.Fprintf(&b, "  3. restic ... restore latest --target C:\\Ripristino\n")
-	fmt.Fprintf(&b, "  L'accesso SSH può avvenire con la password dello Storage Box o con una nuova chiave.\n")
+	fmt.Fprintf(&b, "  L'accesso SSH può avvenire con la password del server o con una nuova chiave.\n")
 	return b.String()
 }

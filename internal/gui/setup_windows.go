@@ -5,6 +5,7 @@ package gui
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/tailscale/walk"
@@ -83,6 +84,21 @@ func (u *ui) showKit(title, kit, fileName string) {
 	}
 }
 
+func destNames(ds []config.Storage) []string {
+	names := []string{}
+	for _, d := range ds {
+		names = append(names, d.Name)
+	}
+	return names
+}
+
+// destIndex restituisce la posizione della destinazione con quell'ID, la prima
+// se non c'è, -1 se l'elenco è vuoto.
+func destIndex(ds []config.Storage, id string) int {
+	i := slices.IndexFunc(ds, func(d config.Storage) bool { return d.ID == id })
+	return max(i, min(0, len(ds)-1))
+}
+
 // ---------- Unità cifrata ----------
 
 func (u *ui) vaultWidgets() []Widget {
@@ -95,11 +111,15 @@ func (u *ui) vaultWidgets() []Widget {
 		state, info           *walk.Label
 		msg                   *walk.Label
 		oldC, newC, newC2     *walk.LineEdit
+		setCode               *walk.LineEdit
+		vDest                 *walk.ComboBox
+		vCopy                 *walk.CheckBox
 		vPath, vDrive, vCache *walk.LineEdit
 		kitCode, forgetCode   *walk.LineEdit
 		lastVS                app.VaultStatus
 		loaded                bool
 	)
+	dests := u.a.Config().Destinations
 	fb, setMsg := feedback(&msg)
 	unlockW, unlockB := u.button("Sblocca…", true, u.askVaultCode)
 	openW, openB := u.button("Apri in Esplora risorse", false, u.openVaultDrive)
@@ -124,6 +144,8 @@ func (u *ui) vaultWidgets() []Widget {
 			s = "Apertura in corso…"
 		case st.Busy == "unmounting":
 			s = fmt.Sprintf("Caricamento e chiusura in corso (%d file in attesa)…", st.Pending)
+		case st.Busy == "moving":
+			s = "Copia sulla nuova destinazione in corso: l'avanzamento è nella Panoramica…"
 		case st.Mounted:
 			s = "Aperta in " + drive
 			if st.Pending > 0 {
@@ -131,7 +153,7 @@ func (u *ui) vaultWidgets() []Widget {
 			}
 		}
 		_ = state.SetText(s)
-		lines := []string{"Cartella sullo Storage Box: " + st.Path, "Lettera: " + drive}
+		lines := []string{"Destinazione: " + st.Destination + ", cartella " + st.Path, "Lettera: " + drive}
 		if st.Error != "" {
 			lines = append(lines, "Ultimo problema: "+st.Error)
 		}
@@ -160,13 +182,30 @@ func (u *ui) vaultWidgets() []Widget {
 		})
 	})
 	setW, setB = u.button("Salva", false, func() {
-		p, d, c := strings.TrimSpace(vPath.Text()), strings.ToUpper(strings.TrimSpace(vDrive.Text())), strings.TrimSpace(vCache.Text())
-		u.async(setB, func() error { return u.a.VaultSettings(p, d, c) }, func(err error) {
+		i := vDest.CurrentIndex()
+		if i < 0 {
+			setMsg("Scegli la destinazione dell'unità.", true)
+			return
+		}
+		in := config.Vault{Destination: dests[i].ID, Path: vPath.Text(), Drive: vDrive.Text(), CacheMaxSize: vCache.Text()}
+		cp, code := vCopy.Checked(), setCode.Text()
+		_ = setCode.SetText("")
+		cur := u.a.Config().Vault
+		moved := in.Destination != cur.Destination || strings.Trim(strings.TrimSpace(in.Path), "/") != cur.Path
+		if moved && !cp && walk.MsgBox(u.mw, platform.AppName, "Senza copiare i file, nell'unità vedrai solo quelli che si trovano già nella nuova posizione.\n\nContinuare?", walk.MsgBoxYesNo|walk.MsgBoxIconWarning) != walk.DlgCmdYes {
+			return
+		}
+		setMsg("Salvataggio in corso: l'unità si chiude e si riapre da sola…", false)
+		u.async(setB, func() error { return u.a.VaultSettings(in, code, cp) }, func(err error) {
 			if err != nil {
-				setMsg(err.Error(), true)
+				setMsg(wrap(err.Error(), 95), true)
 				return
 			}
-			setMsg("Impostazioni dell'unità salvate.", false)
+			if moved && cp {
+				setMsg("Unità spostata. I file nella vecchia posizione sono rimasti: se non ti servono, cancellali dal server.", false)
+			} else {
+				setMsg("Impostazioni dell'unità salvate.", false)
+			}
 			loaded = false
 			show()
 		})
@@ -214,14 +253,16 @@ func (u *ui) vaultWidgets() []Widget {
 			formRow("Ripeti il nuovo", LineEdit{AssignTo: &newC2, PasswordMode: true}),
 			buttonRow(changeW),
 		),
-		u.card("Cartella remota, lettera e cache", nil, true, 0,
-			u.note("Da cambiare solo con l'unità bloccata, per esempio dopo aver spostato i file su un altro sub-account. La chiave non cambia."),
-			formRow("Cartella sullo Storage Box", LineEdit{AssignTo: &vPath, Text: vc.Path}),
+		u.card("Dove sta l'unità", nil, true, 0,
+			u.note("L'unità sta su una destinazione alla volta. Per cambiarla, RondoBackup la chiude, copia i file già cifrati passando da questo PC e la riapre. La chiave e il codice non cambiano."),
+			formRow("Destinazione", ComboBox{AssignTo: &vDest, Model: destNames(dests), CurrentIndex: destIndex(dests, vc.Destination), MinSize: Size{Width: 220}},
+				CheckBox{AssignTo: &vCopy, Text: "copia lì anche i file", Checked: true}, HSpacer{}),
+			formRow("Cartella remota", LineEdit{AssignTo: &vPath, Text: vc.Path}),
 			formRow("Lettera e cache massima",
 				LineEdit{AssignTo: &vDrive, Text: vc.Drive, MaxLength: 1, MaxSize: Size{Width: 40}},
 				LineEdit{AssignTo: &vCache, Text: vc.CacheMaxSize, MaxSize: Size{Width: 80}},
 				HSpacer{}),
-			buttonRow(setW),
+			formRow("Codice", LineEdit{AssignTo: &setCode, PasswordMode: true}, setW),
 		),
 		u.card("Kit di recupero dell'unità", nil, true, 0,
 			formRow("Codice", LineEdit{AssignTo: &kitCode, PasswordMode: true}, kitW),
@@ -236,20 +277,27 @@ func (u *ui) vaultWidgets() []Widget {
 func (u *ui) vaultCreateWidgets() []Widget {
 	var (
 		path, drive, cache, code, code2 *walk.LineEdit
+		dest                            *walk.ComboBox
 		msg                             *walk.Label
 		createB                         *btn
 		createW                         Widget
 	)
 	fb, setMsg := feedback(&msg)
+	dests := u.a.Config().Destinations
 	createW, createB = u.button("Crea e sblocca", true, func() {
+		i := dest.CurrentIndex()
+		if i < 0 {
+			setMsg("Scegli una destinazione: se non ce n'è, aggiungila nella pagina «Destinazioni».", true)
+			return
+		}
 		if code.Text() != code2.Text() {
 			setMsg("I due codici non coincidono.", true)
 			return
 		}
-		p, d, c, k := strings.TrimSpace(path.Text()), strings.ToUpper(strings.TrimSpace(drive.Text())), strings.TrimSpace(cache.Text()), code.Text()
+		in, k := config.Vault{Destination: dests[i].ID, Path: path.Text(), Drive: drive.Text(), CacheMaxSize: cache.Text()}, code.Text()
 		var kit string
 		setMsg("Creazione dell'unità…", false)
-		u.async(createB, func() (err error) { kit, err = u.a.VaultCreate(p, d, c, k); return }, func(err error) {
+		u.async(createB, func() (err error) { kit, err = u.a.VaultCreate(in, k); return }, func(err error) {
 			if err != nil {
 				setMsg(err.Error(), true)
 				return
@@ -263,10 +311,11 @@ func (u *ui) vaultCreateWidgets() []Widget {
 	w := u.pageTitle("Unità cifrata")
 	return append(w,
 		u.card("", nil, true, 0,
-			u.note("Una cartella dello Storage Box che compare come disco in Esplora risorse. I file vengono cifrati sul PC prima di partire, contenuto e nomi: sul server non arriva mai niente in chiaro. Serve WinFsp installato una volta (winfsp.dev)."),
+			u.note("Una cartella di una delle tue destinazioni che compare come disco in Esplora risorse. I file vengono cifrati sul PC prima di partire, contenuto e nomi: sul server non arriva mai niente in chiaro. Serve WinFsp installato una volta (winfsp.dev)."),
 		),
 		u.card("Crea l'unità", nil, true, 0,
-			formRow("Cartella sullo Storage Box", LineEdit{AssignTo: &path, Text: "rondovault/" + strings.ToLower(u.a.Hostname)}),
+			formRow("Destinazione", ComboBox{AssignTo: &dest, Model: destNames(dests), CurrentIndex: destIndex(dests, ""), MinSize: Size{Width: 220}}, HSpacer{}),
+			formRow("Cartella remota", LineEdit{AssignTo: &path, Text: "rondovault/" + strings.ToLower(u.a.Hostname)}),
 			formRow("Lettera e cache massima",
 				LineEdit{AssignTo: &drive, Text: "R", MaxLength: 1, MaxSize: Size{Width: 40}},
 				LineEdit{AssignTo: &cache, Text: "10G", MaxSize: Size{Width: 80}},
@@ -280,46 +329,75 @@ func (u *ui) vaultCreateWidgets() []Widget {
 	)
 }
 
-// ---------- Destinazione ----------
+// ---------- Destinazioni ----------
+
+// destUse dice a cosa serve una destinazione.
+func destUse(c config.Config, id string) string {
+	var use []string
+	for _, j := range c.Jobs {
+		if slices.Contains(j.Destinations, id) {
+			use = append(use, "«"+j.Name+"»")
+		}
+	}
+	text := "Nessun lavoro salva qui."
+	if len(use) > 0 {
+		text = "Salvano qui: " + strings.Join(use, ", ") + "."
+	}
+	if c.Vault.Enabled && c.Vault.Destination == id {
+		text += " Ospita l'unità cifrata " + platform.VaultMountPoint(c.Vault.Drive)
+	}
+	return wrap(text, 95)
+}
 
 func (u *ui) storageWidgets() []Widget {
-	st := u.a.Config().Storage
-	if st.Port == 0 {
-		st.Port = 23
-	}
-	compIdx := map[string]int{"auto": 0, "max": 1, "off": 2}[st.Compression]
 	var (
-		host, user, rpath, pw, existing, pub *walk.LineEdit
-		port, limit                          *walk.NumberEdit
-		comp                                 *walk.ComboBox
-		fpLbl, repoLbl                       *walk.Label
-		msg                                  *walk.Label
-		probed                               string
+		sel                                        *walk.ComboBox
+		name, host, user, rpath, pw, existing, pub *walk.LineEdit
+		port, limit                                *walk.NumberEdit
+		comp                                       *walk.ComboBox
+		useLbl, fpLbl, repoLbl                     *walk.Label
+		msg                                        *walk.Label
+		probed                                     string
+		filling                                    bool
+		id                                         string // destinazione mostrata, "" se nuova
 	)
-	fb, setMsg := feedback(&msg)
-	saveStorage := func() error {
-		return u.a.SaveStorage(config.Storage{
-			Host: strings.TrimSpace(host.Text()), Port: int(port.Value()), User: strings.TrimSpace(user.Text()),
-			Path: strings.TrimSpace(rpath.Text()), Compression: []string{"auto", "max", "off"}[max(0, comp.CurrentIndex())],
-			LimitUploadKiB: int(limit.Value()),
-		})
+	const newLabel = "Nuova destinazione"
+	comps := []string{"auto", "max", "off"}
+	// current restituisce la destinazione mostrata; per una nuova, dei valori di partenza.
+	current := func() config.Storage {
+		c := u.a.Config()
+		if d := c.Dest(id); d != nil {
+			return *d
+		}
+		return config.Storage{Port: 22, Path: "rondobackup/" + strings.ToLower(u.a.Hostname), Compression: "auto"}
 	}
-	var saveB, probeB, confirmB, installB, testB, createB, connectB *btn
-	var saveW, probeW, confirmW, installW, testW, createW, connectW Widget
-	saveW, saveB = u.button("Salva", true, func() {
-		u.async(saveB, saveStorage, func(err error) {
-			if err != nil {
-				setMsg(err.Error(), true)
-				return
+	list := func() ([]string, int) {
+		names, at := []string{}, 0
+		for i, d := range u.a.Config().Destinations {
+			names = append(names, d.Name)
+			if d.ID == id {
+				at = i
 			}
-			setMsg("Dati di accesso salvati.", false)
-		})
-	})
+		}
+		if id == "" {
+			names = append(names, newLabel)
+			at = len(names) - 1
+		}
+		return names, at
+	}
+	if ds := u.a.Config().Destinations; len(ds) > 0 {
+		id = ds[0].ID
+	}
+	st := current()
+	fb, setMsg := feedback(&msg)
+	var addB, delB, saveB, probeB, confirmB, installB, testB, createB, connectB, kitB *btn
+	var addW, delW, saveW, probeW, confirmW, installW, testW, createW, connectW, kitW Widget
+
 	showFP := func() {
-		cur := u.a.Config().Storage.HostKeyFingerprint
+		cur := current().HostKeyFingerprint
 		switch {
 		case probed != "" && probed != cur:
-			_ = fpLbl.SetText("Impronta letta: " + probed + "\r\nConfrontala con quella pubblicata da Hetzner, poi conferma.")
+			_ = fpLbl.SetText("Impronta letta: " + probed + "\r\nConfrontala con quella del server, poi conferma.")
 		case cur != "":
 			_ = fpLbl.SetText("Impronta confermata: " + cur)
 		default:
@@ -327,34 +405,146 @@ func (u *ui) storageWidgets() []Widget {
 		}
 		confirmB.setEnabled(probed != "" && probed != cur)
 	}
-	probeW, probeB = u.button("Leggi l'impronta", false, func() {
-		var fp string
-		u.async(probeB, func() (err error) {
-			if err = saveStorage(); err != nil {
-				return err
-			}
-			fp, err = u.a.ProbeHostKey()
+	showRepo := func() {
+		if current().Initialized {
+			_ = repoLbl.SetText("Repository collegato: la destinazione è pronta.")
+		} else {
+			_ = repoLbl.SetText("Nessun repository collegato.")
+		}
+	}
+	// show aggiorna elenco, uso e bottoni; fill riempie anche i campi.
+	show := func() {
+		filling = true
+		names, at := list()
+		_ = sel.SetModel(names)
+		_ = sel.SetCurrentIndex(at)
+		filling = false
+		c := u.a.Config()
+		if id == "" {
+			_ = useLbl.SetText("Compila i quattro passi qui sotto, poi scegli questa destinazione nei lavori.")
+		} else {
+			_ = useLbl.SetText(destUse(c, id))
+		}
+		addB.setEnabled(id != "" && len(c.Destinations) < config.MaxDestinations)
+		for _, b := range []*btn{delB, installB, testB, createB, connectB, kitB} {
+			b.setEnabled(id != "")
+		}
+		showFP()
+		showRepo()
+	}
+	fill := func() {
+		d := current()
+		probed = ""
+		_ = name.SetText(d.Name)
+		_ = host.SetText(d.Host)
+		_ = user.SetText(d.User)
+		_ = rpath.SetText(d.Path)
+		_ = port.SetValue(float64(d.Port))
+		_ = limit.SetValue(float64(d.LimitUploadKiB))
+		_ = comp.SetCurrentIndex(max(0, slices.Index(comps, d.Compression)))
+		_ = pw.SetText("")
+		_ = existing.SetText("")
+		show()
+	}
+	selected := func() {
+		if filling || sel == nil {
 			return
-		}, func(err error) {
-			if err != nil {
-				setMsg(err.Error(), true)
+		}
+		ds := u.a.Config().Destinations
+		if i := sel.CurrentIndex(); i >= 0 && i < len(ds) && ds[i].ID != id {
+			id = ds[i].ID
+			setMsg(" ", false)
+			fill()
+		}
+	}
+	// form legge i campi: va chiamata dal thread della finestra.
+	form := func() config.Storage {
+		return config.Storage{
+			ID: id, Name: name.Text(), Host: host.Text(), Port: int(port.Value()), User: user.Text(), Path: rpath.Text(),
+			Compression: comps[max(0, comp.CurrentIndex())], LimitUploadKiB: int(limit.Value()),
+		}
+	}
+	// run esegue un'operazione sulla destinazione mostrata. Finché dura non se
+	// ne può scegliere un'altra, così l'esito compare su quella giusta.
+	run := func(b *btn, wait string, fn func(id string) error, done func()) {
+		target := id
+		if wait != "" {
+			setMsg(wait, false)
+		}
+		sel.SetEnabled(false)
+		addB.setEnabled(false)
+		u.async(b, func() error { return fn(target) }, func(err error) {
+			if sel.IsDisposed() {
 				return
 			}
-			probed = fp
+			sel.SetEnabled(true)
+			if err != nil {
+				setMsg(wrap(err.Error(), 95), true)
+				show()
+				return
+			}
+			done()
+			show()
+		})
+	}
+
+	addW, addB = u.button("Aggiungi destinazione", true, func() {
+		id = ""
+		setMsg(" ", false)
+		fill()
+		name.SetFocus()
+	})
+	delW, delB = u.button("Togli", false, func() {
+		if walk.MsgBox(u.mw, platform.AppName, "Togliere la destinazione «"+current().Name+"» da questo PC?\n\nI backup sul server restano, ma per rileggerli servirà il suo kit di recupero.", walk.MsgBoxYesNo|walk.MsgBoxIconWarning) != walk.DlgCmdYes {
+			return
+		}
+		if err := u.a.RemoveDestination(id); err != nil {
+			setMsg(wrap(err.Error(), 95), true)
+			return
+		}
+		id = ""
+		if ds := u.a.Config().Destinations; len(ds) > 0 {
+			id = ds[0].ID
+		}
+		setMsg("Destinazione tolta.", false)
+		fill()
+	})
+	saveW, saveB = u.button("Salva", true, func() {
+		in := form()
+		run(saveB, "", func(string) error {
+			nid, err := u.a.SaveDestination(in)
+			if err == nil {
+				in.ID = nid
+			}
+			return err
+		}, func() {
+			id = in.ID
+			setMsg("Dati di accesso salvati.", false)
+		})
+	})
+	probeW, probeB = u.button("Leggi l'impronta", false, func() {
+		in := form()
+		var fp string
+		run(probeB, "Lettura dell'impronta…", func(string) error {
+			nid, err := u.a.SaveDestination(in)
+			if err != nil {
+				return err
+			}
+			in.ID = nid
+			// Salvata anche se poi il server non risponde.
+			u.wapp.Synchronize(func() { id = nid })
+			fp, err = u.a.ProbeHostKey(nid)
+			return err
+		}, func() {
+			id, probed = in.ID, fp
 			setMsg(" ", false)
-			showFP()
 		})
 	})
 	confirmW, confirmB = u.button("Confermo, è corretta", true, func() {
 		fp := probed
-		u.async(confirmB, func() error { return u.a.ConfirmHostKey(fp) }, func(err error) {
-			if err != nil {
-				setMsg(err.Error(), true)
-				return
-			}
+		run(confirmB, "", func(id string) error { return u.a.ConfirmHostKey(id, fp) }, func() {
 			probed = ""
 			setMsg("Impronta del server confermata.", false)
-			showFP()
 		})
 	})
 	loadPub := func() {
@@ -374,56 +564,40 @@ func (u *ui) storageWidgets() []Widget {
 	}
 	installW, installB = u.button("Installa la chiave", true, func() {
 		p := pw.Text()
-		setMsg("Installazione della chiave…", false)
-		u.async(installB, func() error { return u.a.InstallKey(p) }, func(err error) {
-			_ = pw.SetText("")
-			if err != nil {
-				setMsg(err.Error(), true)
-				return
-			}
+		_ = pw.SetText("")
+		run(installB, "Installazione della chiave…", func(id string) error { return u.a.InstallKey(id, p) }, func() {
 			setMsg("Chiave installata: il PC ora accede senza password.", false)
-			loadPub()
 		})
 	})
 	testW, testB = u.button("Prova l'accesso", false, func() {
-		setMsg("Prova in corso…", false)
-		u.async(testB, u.a.TestKey, func(err error) {
-			if err != nil {
-				setMsg("Accesso non riuscito: "+err.Error(), true)
-				return
+		run(testB, "Prova in corso…", func(id string) error {
+			if err := u.a.TestKey(id); err != nil {
+				return fmt.Errorf("accesso non riuscito: %w", err)
 			}
-			setMsg("Accesso riuscito.", false)
-		})
+			return nil
+		}, func() { setMsg("Accesso riuscito.", false) })
 	})
 	copyW, _ := u.button("Copia", false, func() { _ = walk.Clipboard().SetText(pub.Text()) })
-	showRepo := func() {
-		if u.a.Config().Storage.Initialized {
-			_ = repoLbl.SetText("Repository collegato.")
-		} else {
-			_ = repoLbl.SetText("Nessun repository collegato.")
-		}
+	showKit := func(destName, kit string) {
+		u.showKit("Kit di recupero: "+destName, kit, "RondoBackup-kit-"+fileName(destName)+".txt")
 	}
 	createW, createB = u.button("Crea un nuovo repository", true, func() {
-		if u.a.Config().Storage.Initialized && walk.MsgBox(u.mw, platform.AppName, "C'è già un repository collegato. Crearne uno nuovo?", walk.MsgBoxYesNo|walk.MsgBoxIconWarning) != walk.DlgCmdYes {
+		if current().Initialized && walk.MsgBox(u.mw, platform.AppName, "C'è già un repository collegato. Crearne uno nuovo?", walk.MsgBoxYesNo|walk.MsgBoxIconWarning) != walk.DlgCmdYes {
 			return
 		}
 		var kit string
-		setMsg("Creazione del repository…", false)
-		u.async(createB, func() error {
-			if _, err := u.a.CreateRepo(); err != nil {
+		destName := current().Name
+		run(createB, "Creazione del repository…", func(id string) error {
+			if _, err := u.a.CreateRepo(id); err != nil {
 				return err
 			}
 			var err error
-			kit, err = u.a.RecoveryKit()
+			kit, err = u.a.RecoveryKit(id)
 			return err
-		}, func(err error) {
-			if err != nil {
-				setMsg(err.Error(), true)
-				return
-			}
+		}, func() {
 			setMsg("Repository creato.", false)
-			showRepo()
-			u.showKit("Kit di recupero del repository", kit, "RondoBackup-kit-di-recupero.txt")
+			show()
+			showKit(destName, kit)
 		})
 	})
 	connectW, connectB = u.button("Collega", false, func() {
@@ -432,60 +606,61 @@ func (u *ui) storageWidgets() []Widget {
 			setMsg("Inserisci la password del repository esistente.", true)
 			return
 		}
-		u.async(connectB, func() error { return u.a.ConnectRepo(p) }, func(err error) {
-			_ = existing.SetText("")
-			if err != nil {
-				setMsg(err.Error(), true)
-				return
-			}
+		_ = existing.SetText("")
+		run(connectB, "Collegamento…", func(id string) error { return u.a.ConnectRepo(id, p) }, func() {
 			setMsg("Repository collegato.", false)
-			showRepo()
 		})
 	})
-	kitW, _ := u.button("Mostra il kit di recupero", false, func() {
-		kit, err := u.a.RecoveryKit()
+	kitW, kitB = u.button("Mostra il kit di recupero", false, func() {
+		kit, err := u.a.RecoveryKit(id)
 		if err != nil {
 			setMsg(err.Error(), true)
 			return
 		}
-		u.showKit("Kit di recupero del repository", kit, "RondoBackup-kit-di-recupero.txt")
+		showKit(current().Name, kit)
 	})
 	u.pageInit = func() {
-		showFP()
-		showRepo()
+		show()
 		loadPub()
 	}
 
-	w := u.pageTitle("Destinazione")
+	names, at := list()
+	w := u.pageTitle("Destinazioni")
 	return append(w,
+		u.card("", nil, true, 0,
+			u.note(fmt.Sprintf("Fino a %d posti indipendenti dove salvare: uno Storage Box, un NAS in casa o remoto, un altro server con SSH. In ogni lavoro scegli quali usare.", config.MaxDestinations)),
+			formRow("Destinazione", ComboBox{AssignTo: &sel, Model: names, CurrentIndex: at, OnCurrentIndexChanged: selected, MinSize: Size{Width: 220}}, addW, delW, HSpacer{}),
+			Label{AssignTo: &useLbl, TextColor: u.th.muted},
+		),
 		fb,
-		u.card("1. Dati di accesso allo Storage Box", nil, true, 0,
-			u.note("Consigliato: un sub-account dedicato a questo PC, con SSH attivo. Così questo PC non vede né cancella i backup degli altri."),
-			formRow("Host", LineEdit{AssignTo: &host, Text: st.Host, CueBanner: "u123456.your-storagebox.de"}),
+		u.card("1. Dati di accesso", nil, true, 0,
+			u.note("Meglio un utente dedicato a questo PC, con SSH/SFTP attivo: così non vede né cancella i backup degli altri. La porta è 23 per lo Storage Box, di solito 22 per NAS e server."),
+			formRow("Nome", LineEdit{AssignTo: &name, Text: st.Name, CueBanner: "NAS di casa"}),
+			formRow("Indirizzo", LineEdit{AssignTo: &host, Text: st.Host, CueBanner: "192.168.1.20 oppure u123456.your-storagebox.de"}),
 			formRow("Porta e utente",
 				NumberEdit{AssignTo: &port, Value: float64(st.Port), MinValue: 1, MaxValue: 65535, Decimals: 0, MaxSize: Size{Width: 70}},
-				LineEdit{AssignTo: &user, Text: st.User, CueBanner: "u123456-sub1"}),
+				LineEdit{AssignTo: &user, Text: st.User, CueBanner: "utente"}),
 			formRow("Cartella remota", LineEdit{AssignTo: &rpath, Text: st.Path, CueBanner: "rondobackup/pc"}),
 			formRow("Compressione",
-				ComboBox{AssignTo: &comp, Model: []string{"Automatica", "Massima", "Nessuna"}, CurrentIndex: compIdx},
+				ComboBox{AssignTo: &comp, Model: []string{"Automatica", "Massima", "Nessuna"}, CurrentIndex: max(0, slices.Index(comps, st.Compression))},
 				Label{Text: "  Limite upload (KiB/s, 0 = nessuno)"},
 				NumberEdit{AssignTo: &limit, Value: float64(st.LimitUploadKiB), MinValue: 0, MaxValue: 10000000, Decimals: 0, MaxSize: Size{Width: 90}},
 				HSpacer{}),
 			buttonRow(saveW),
 		),
 		u.card("2. Identità del server", nil, true, 0,
-			u.note("Confronta l'impronta con quella pubblicata da Hetzner per lo Storage Box. Dopo la conferma, ogni connessione a un server con una chiave diversa viene bloccata."),
+			u.note("Confronta l'impronta con quella del server: per lo Storage Box la pubblica Hetzner, per un NAS leggila la prima volta dalla rete di casa. Dopo la conferma, un server con una chiave diversa viene bloccato."),
 			Label{AssignTo: &fpLbl},
 			buttonRow(probeW, confirmW),
 		),
 		u.card("3. Chiave SSH del PC", nil, true, 0,
-			u.note("Il PC accede con una chiave sua. Inserisci una volta la password dello Storage Box o del sub-account per installarla: la password non viene salvata."),
-			formRow("Password Storage Box", LineEdit{AssignTo: &pw, PasswordMode: true}),
+			u.note("Il PC accede con una chiave sua, la stessa per tutte le destinazioni. Inserisci una volta la password dell'utente per installarla: la password non viene salvata. Se il server non lo permette, copia la chiave pubblica e aggiungila tu."),
+			formRow("Password dell'utente", LineEdit{AssignTo: &pw, PasswordMode: true}),
 			buttonRow(installW, testW),
 			formRow("Chiave pubblica", LineEdit{AssignTo: &pub, ReadOnly: true}, copyW),
 		),
 		u.card("4. Repository cifrato", nil, true, 0,
-			u.note("Il repository è cifrato con una password casuale, salvata su questo PC protetta da Windows. Il kit di recupero va stampato e conservato lontano dal PC: senza, se perdi il PC, i backup non si aprono."),
+			u.note("Ogni destinazione ha un repository cifrato con una password sua, casuale, salvata su questo PC protetta da Windows. Stampa il kit di recupero di ognuna e conservalo lontano dal PC: senza, se perdi il PC, i backup non si aprono."),
 			Label{AssignTo: &repoLbl, Font: Font{Family: fontBody, PointSize: 10, Bold: true}},
 			buttonRow(createW, kitW),
 			formRow("Repository esistente", LineEdit{AssignTo: &existing, PasswordMode: true, CueBanner: "password del repository"}, connectW),
