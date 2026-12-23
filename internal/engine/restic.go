@@ -439,6 +439,7 @@ type Node struct {
 
 // List elenca il contenuto diretto di una cartella in uno snapshot.
 func (r *Restic) List(ctx context.Context, snapshotID, dir string) ([]Node, error) {
+	dir = snapshotDir(dir)
 	out, err := r.run(ctx, "ls", "--json", snapshotID, dir)
 	if err != nil {
 		return nil, err
@@ -446,7 +447,7 @@ func (r *Restic) List(ctx context.Context, snapshotID, dir string) ([]Node, erro
 	var nodes []Node
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
-	dir = strings.TrimSuffix(filepath.ToSlash(dir), "/")
+	dir = strings.TrimSuffix(dir, "/")
 	for sc.Scan() {
 		var n struct {
 			Node
@@ -463,6 +464,21 @@ func (r *Restic) List(ctx context.Context, snapshotID, dir string) ([]Node, erro
 	return nodes, nil
 }
 
+// snapshotDir converte una cartella nel formato richiesto da "restic ls":
+// assoluta e con "/", anche su Windows ("/C/Users"). La radice è "/", mai "".
+func snapshotDir(dir string) string {
+	return "/" + strings.Trim(filepath.ToSlash(dir), "/")
+}
+
+// includePattern trasforma il percorso esatto di un elemento in un filtro
+// --include. restic interpreta i filtri come modelli: senza protezione
+// "foto [1]" non troverebbe la cartella e "doc[2].txt" ripristinerebbe "doc2.txt".
+func includePattern(p string) string {
+	return globEscaper.Replace(p)
+}
+
+var globEscaper = strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]")
+
 func pathDir(p string) string {
 	i := strings.LastIndex(p, "/")
 	if i <= 0 {
@@ -475,7 +491,7 @@ func pathDir(p string) string {
 func (r *Restic) Restore(ctx context.Context, snapshotID, target string, includes []string, verify bool) error {
 	args := []string{"restore", snapshotID, "--target", target}
 	for _, inc := range includes {
-		args = append(args, "--include", inc)
+		args = append(args, "--include", includePattern(inc))
 	}
 	if verify {
 		args = append(args, "--verify")
