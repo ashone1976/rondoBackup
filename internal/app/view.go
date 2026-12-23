@@ -206,20 +206,20 @@ func (a *App) RunAll() {
 	}
 }
 
-// Maintenance esegue pulizia (prune) o verifica (check) del repository.
+// Maintenance esegue pulizia (prune) o verifica (check) in tutte le destinazioni.
 func (a *App) Maintenance(kind string) error {
 	if d := a.fake(); d != nil {
 		return d.maintenance(kind)
 	}
-	return a.maintenance(kind)
+	return a.maintenance(kind, nil, false)
 }
 
-// Snapshots elenca le versioni salvate, di un lavoro o di tutti ("").
-func (a *App) Snapshots(ctx context.Context, jobID string) ([]engine.Snapshot, error) {
+// Snapshots elenca le versioni salvate in una destinazione, di un lavoro o di tutti ("").
+func (a *App) Snapshots(ctx context.Context, destID, jobID string) ([]engine.Snapshot, error) {
 	if d := a.fake(); d != nil {
-		return d.snapshots(jobID), nil
+		return d.snapshots(destID, jobID)
 	}
-	r, err := a.restic()
+	r, err := a.restic(destID)
 	if err != nil {
 		return nil, err
 	}
@@ -227,23 +227,23 @@ func (a *App) Snapshots(ctx context.Context, jobID string) ([]engine.Snapshot, e
 }
 
 // ListFiles elenca il contenuto di una cartella di una versione.
-func (a *App) ListFiles(ctx context.Context, snapshotID, dir string) ([]engine.Node, error) {
+func (a *App) ListFiles(ctx context.Context, destID, snapshotID, dir string) ([]engine.Node, error) {
 	if d := a.fake(); d != nil {
 		return d.list(snapshotID, dir)
 	}
-	r, err := a.restic()
+	r, err := a.restic(destID)
 	if err != nil {
 		return nil, err
 	}
 	return r.List(ctx, snapshotID, dir)
 }
 
-// Restore ripristina file da una versione (bloccante).
-func (a *App) Restore(snapshotID, target string, includes []string) error {
+// Restore ripristina file da una versione di una destinazione (bloccante).
+func (a *App) Restore(destID, snapshotID, target string, includes []string) error {
 	if d := a.fake(); d != nil {
 		return d.restore(snapshotID, target, includes)
 	}
-	return a.restore(snapshotID, target, includes)
+	return a.restore(destID, snapshotID, target, includes)
 }
 
 // LogText restituisce il registro da mostrare.
@@ -298,28 +298,29 @@ func (a *App) VaultLock() error {
 	return a.vaultLock()
 }
 
-// VaultSettings cambia cartella remota, lettera e cache.
-func (a *App) VaultSettings(path, drive, cacheSize string) error {
-	path, drive, cacheSize, err := validVaultSettings(a.Config(), path, drive, cacheSize)
+// VaultSettings cambia destinazione, cartella, lettera e cache dell'unità
+// (richiede il codice). Con copyFiles copia i file nella nuova posizione.
+func (a *App) VaultSettings(v config.Vault, code string, copyFiles bool) error {
+	v, err := cleanVault(a.Config(), v)
 	if err != nil {
 		return err
 	}
 	if d := a.fake(); d != nil {
-		return d.vaultSettings(path, drive, cacheSize)
+		return d.vaultSettings(v, code)
 	}
-	return a.vaultSettings(path, drive, cacheSize)
+	return a.vaultSettings(v, code, copyFiles)
 }
 
 // VaultCreate crea l'unità cifrata e restituisce il kit di recupero.
-func (a *App) VaultCreate(path, drive, cacheSize, code string) (string, error) {
-	if d := a.fake(); d != nil {
-		path, drive, cacheSize, err := validVaultSettings(d.config(), path, drive, cacheSize)
-		if err != nil {
-			return "", err
-		}
-		return d.vaultCreate(path, drive, cacheSize, code)
+func (a *App) VaultCreate(v config.Vault, code string) (string, error) {
+	v, err := cleanVault(a.Config(), v)
+	if err != nil {
+		return "", err
 	}
-	return a.vaultCreate(path, drive, cacheSize, code)
+	if d := a.fake(); d != nil {
+		return d.vaultCreate(v, code)
+	}
+	return a.vaultCreate(v, code)
 }
 
 // VaultChangeCode cambia il codice di sblocco.
@@ -346,30 +347,44 @@ func (a *App) VaultForget(code string) error {
 	return a.vaultForget(code)
 }
 
-// ---- Destinazione ----
+// ---- Destinazioni ----
 
-// SaveStorage salva i dati della destinazione.
-func (a *App) SaveStorage(in config.Storage) error {
+// SaveDestination aggiunge (ID vuoto) o modifica una destinazione e ne
+// restituisce l'ID.
+func (a *App) SaveDestination(in config.Storage) (string, error) {
 	if d := a.fake(); d != nil {
-		return d.saveStorage(in)
+		return d.saveDestination(in)
 	}
-	return a.saveStorage(in)
+	return a.saveDestination(in)
+}
+
+// RemoveDestination toglie una destinazione da questo PC.
+func (a *App) RemoveDestination(id string) error {
+	if d := a.fake(); d != nil {
+		return d.updateConfig(func(c *config.Config) error { return c.RemoveDestination(id) })
+	}
+	return a.removeDestination(id)
 }
 
 // ProbeHostKey legge l'impronta del server da far confermare.
-func (a *App) ProbeHostKey() (string, error) {
+func (a *App) ProbeHostKey(id string) (string, error) {
 	if d := a.fake(); d != nil {
-		return d.probeHostKey()
+		return d.probeHostKey(id)
 	}
-	return a.probeHostKey()
+	return a.probeHostKey(id)
 }
 
 // ConfirmHostKey fissa l'impronta confermata dall'utente.
-func (a *App) ConfirmHostKey(fp string) error {
+func (a *App) ConfirmHostKey(id, fp string) error {
 	if d := a.fake(); d != nil {
-		return d.updateConfig(func(c *config.Config) error { c.Storage.HostKeyFingerprint = fp; return nil })
+		return d.updateConfig(func(c *config.Config) error {
+			if s := c.Dest(id); s != nil {
+				s.HostKeyFingerprint = fp
+			}
+			return nil
+		})
 	}
-	return a.confirmHostKey(fp)
+	return a.confirmHostKey(id, fp)
 }
 
 // PublicKey restituisce la chiave SSH pubblica del PC, creandola se serve.
@@ -390,43 +405,47 @@ func (a *App) ExistingPublicKey() string {
 }
 
 // InstallKey installa la chiave SSH con la password (non salvata).
-func (a *App) InstallKey(password string) error {
+func (a *App) InstallKey(id, password string) error {
 	if d := a.fake(); d != nil {
-		return d.unreachable()
+		return d.unreachable(id)
 	}
-	return a.installKey(password)
+	return a.installKey(id, password)
 }
 
 // TestKey verifica l'accesso SSH con la chiave del PC.
-func (a *App) TestKey() error {
+func (a *App) TestKey(id string) error {
 	if d := a.fake(); d != nil {
-		return d.testKey()
+		return d.testKey(id)
 	}
-	return a.testKey()
+	return a.testKey(id)
 }
 
-// CreateRepo crea il repository.
-func (a *App) CreateRepo() (string, error) {
+// CreateRepo crea il repository di una destinazione.
+func (a *App) CreateRepo(id string) (string, error) {
 	if d := a.fake(); d != nil {
-		d.pause()
+		if err := d.testKey(id); err != nil {
+			return "", err
+		}
 		return "", errors.New("in questa cartella esiste già un repository: usa \"Collega repository esistente\" con la sua password")
 	}
-	return a.createRepo()
+	return a.createRepo(id)
 }
 
 // ConnectRepo collega un repository esistente con la sua password.
-func (a *App) ConnectRepo(password string) error {
+func (a *App) ConnectRepo(id, password string) error {
 	if d := a.fake(); d != nil {
-		d.pause()
+		if err := d.testKey(id); err != nil {
+			return err
+		}
 		return engine.ErrWrongPassword
 	}
-	return a.connectExisting(password)
+	return a.connectExisting(id, password)
 }
 
-// RecoveryKit restituisce il testo del kit di recupero da stampare.
-func (a *App) RecoveryKit() (string, error) {
+// RecoveryKit restituisce il kit di recupero di una destinazione.
+func (a *App) RecoveryKit(id string) (string, error) {
 	if d := a.fake(); d != nil {
-		return kitText(d.config().Storage, a.Hostname, d.repoPassword), nil
+		return d.recoveryKit(id)
 	}
-	return a.recoveryKit()
+	return a.recoveryKit(id)
 }

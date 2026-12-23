@@ -4,7 +4,9 @@ package gui
 
 import (
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // When descrive un istante passato o futuro in modo leggibile.
@@ -74,4 +76,15 @@ func StatusLabel(s string) string {
 		return "Mai eseguito"
 	}
 	return s
+}
+
+// fileName ricava da un nome scelto dall'utente un pezzo di nome di file.
+func fileName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return '-'
+	}, s)
+	return strings.Trim(s, "-")
 }

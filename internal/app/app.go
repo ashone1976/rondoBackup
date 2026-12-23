@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +38,8 @@ const (
 type Run struct {
 	JobID    string          `json:"job_id"`
 	JobName  string          `json:"job_name"`
-	Kind     string          `json:"kind"` // backup | check | prune | restore
+	Dest     string          `json:"dest"` // nome della destinazione, se ce n'è una
+	Kind     string          `json:"kind"` // backup | check | prune | restore | move
 	Started  time.Time       `json:"started"`
 	Progress engine.Progress `json:"progress"`
 	cancel   context.CancelFunc
@@ -50,12 +52,11 @@ type App struct {
 
 	// Dati veri: non esportati, così interfaccia e pannello possono leggerli
 	// solo con i metodi di view.go, che controllano prima il codice.
-	store      *config.Store
-	dataDir    string
-	keyFile    string
-	knownHosts string
-	logger     *log.Logger
-	logOut     *secret.Log
+	store   *config.Store
+	dataDir string
+	keyFile string
+	logger  *log.Logger
+	logOut  *secret.Log
 
 	view  View   // protetto da mu
 	decoy *decoy // quello che si vede quando view non è ViewReal
@@ -97,23 +98,24 @@ func New(dataDir string) (*App, error) {
 	}
 	host, _ := os.Hostname()
 	a := &App{
-		store:      store,
-		dataDir:    dataDir,
-		keyFile:    filepath.Join(dataDir, "ssh", "id_ed25519"),
-		knownHosts: filepath.Join(dataDir, "ssh", "known_hosts"),
-		Hostname:   host,
-		Started:    time.Now(),
-		logger:     log.New(logFile, "", log.LstdFlags),
-		logOut:     logFile,
-		state:      config.State{Jobs: map[string]*config.JobState{}},
+		store:    store,
+		dataDir:  dataDir,
+		keyFile:  filepath.Join(dataDir, "ssh", "id_ed25519"),
+		Hostname: host,
+		Started:  time.Now(),
+		logger:   log.New(logFile, "", log.LstdFlags),
+		logOut:   logFile,
+		state:    config.State{Jobs: map[string]*config.JobState{}, Dests: map[string]*config.DestState{}},
 	}
 	if err := config.ReadJSON(a.statePath(), &a.state); err == nil {
+		a.migrateState()
 		a.saveStateLocked() // riscrive cifrato lo stato in chiaro delle versioni precedenti
 	}
-	if changed, err := sshsetup.HashKnownHosts(a.knownHosts); err != nil {
+	kh := a.knownHosts(config.MainID)
+	if changed, err := sshsetup.HashKnownHosts(kh); err != nil {
 		a.logger.Printf("known_hosts: %v", err)
 	} else if changed {
-		_ = platform.RestrictFile(a.knownHosts)
+		_ = platform.RestrictFile(kh)
 	}
 	if a.state.Jobs == nil {
 		a.state.Jobs = map[string]*config.JobState{}
@@ -124,9 +126,39 @@ func New(dataDir string) (*App, error) {
 			js.LastStatus = "error"
 			js.LastMessage = "interrotto (applicazione chiusa o PC spento durante il backup)"
 		}
+		for _, dr := range js.Dests {
+			if dr.LastStatus == "running" {
+				dr.LastStatus = "error"
+				dr.LastMessage = "interrotto (applicazione chiusa o PC spento durante il backup)"
+			}
+		}
 	}
 	a.initView()
 	return a, nil
+}
+
+// migrateState passa all'unica destinazione di prima le date della manutenzione.
+func (a *App) migrateState() {
+	st := &a.state
+	if st.Dests == nil {
+		st.Dests = map[string]*config.DestState{}
+	}
+	if !st.OldLastPrune.IsZero() || !st.OldLastCheck.IsZero() {
+		if st.Dests[config.MainID] == nil {
+			st.Dests[config.MainID] = &config.DestState{LastPrune: st.OldLastPrune, LastCheck: st.OldLastCheck, LastCheckStatus: st.OldLastCheckStatus}
+		}
+	}
+	st.OldLastPrune, st.OldLastCheck, st.OldLastCheckStatus = time.Time{}, time.Time{}, ""
+}
+
+// knownHosts restituisce il file con la chiave del server fissata per una
+// destinazione. Ognuna ha il suo: due server non si confondono mai.
+func (a *App) knownHosts(destID string) string {
+	name := "known_hosts"
+	if destID != config.MainID {
+		name += "-" + destID
+	}
+	return filepath.Join(a.dataDir, "ssh", name)
 }
 
 func (a *App) statePath() string { return filepath.Join(a.dataDir, "state.json") }
@@ -141,10 +173,13 @@ func (a *App) saveStateLocked() {
 func (a *App) realState() (config.State, *Run) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := config.State{Jobs: map[string]*config.JobState{}, LastPrune: a.state.LastPrune, LastCheck: a.state.LastCheck, LastCheckStatus: a.state.LastCheckStatus}
+	st := config.State{Jobs: map[string]*config.JobState{}, Dests: map[string]*config.DestState{}}
 	for k, v := range a.state.Jobs {
+		st.Jobs[k] = v.Clone()
+	}
+	for k, v := range a.state.Dests {
 		c := *v
-		st.Jobs[k] = &c
+		st.Dests[k] = &c
 	}
 	var run *Run
 	if a.current != nil {
@@ -163,20 +198,39 @@ func (a *App) ready() error {
 	if platform.FindSSH() == "" {
 		return errors.New("client OpenSSH non trovato (Impostazioni > App > Funzionalità facoltative > Client OpenSSH)")
 	}
-	if !c.Storage.Initialized {
-		return errors.New("destinazione non ancora configurata")
+	for _, d := range c.Destinations {
+		if d.Initialized {
+			return nil
+		}
 	}
-	return nil
+	return errNoDest
 }
 
-// restic costruisce il motore con la configurazione corrente.
-func (a *App) restic() (*engine.Restic, error) {
+var errNoDest = errors.New("destinazione non ancora configurata")
+
+// dest restituisce i dati di una destinazione.
+func (a *App) dest(id string) (config.Storage, error) {
 	c := a.store.Get()
-	pw, err := secret.Unprotect(c.Storage.RepoPasswordEnc)
+	if d := c.Dest(id); d != nil {
+		return *d, nil
+	}
+	return config.Storage{}, errors.New("destinazione inesistente")
+}
+
+// restic costruisce il motore per il repository di una destinazione.
+func (a *App) restic(destID string) (*engine.Restic, error) {
+	d, err := a.dest(destID)
+	if err != nil {
+		return nil, err
+	}
+	if !d.Initialized {
+		return nil, errNoDest
+	}
+	pw, err := secret.Unprotect(d.RepoPasswordEnc)
 	if err != nil {
 		return nil, fmt.Errorf("password del repository: %w", err)
 	}
-	return a.resticWith(c.Storage, pw)
+	return a.resticWith(d, pw)
 }
 
 func (a *App) resticWith(s config.Storage, password string) (*engine.Restic, error) {
@@ -189,7 +243,7 @@ func (a *App) resticWith(s config.Storage, password string) (*engine.Restic, err
 		return nil, errors.New("client OpenSSH non trovato")
 	}
 	return &engine.Restic{
-		Bin: bin, SSHBin: sshBin, KeyFile: a.keyFile, KnownHosts: a.knownHosts,
+		Bin: bin, SSHBin: sshBin, KeyFile: a.keyFile, KnownHosts: a.knownHosts(s.ID),
 		CacheDir: platform.CacheDir(), Storage: s, Password: password, Log: a.logOut,
 	}, nil
 }
@@ -202,16 +256,18 @@ func (a *App) overallStatus() (Status, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.current != nil {
-		return StatusRunning, fmt.Sprintf("%s: %s (%.0f%%)", kindLabel(a.current.Kind), a.current.JobName, a.current.Progress.Percent)
+		return StatusRunning, a.current.Title()
 	}
 	cfg := a.store.Get()
 	for _, j := range cfg.Jobs {
 		if js := a.state.Jobs[j.ID]; j.Enabled && js != nil && js.LastStatus == "error" {
-			return StatusError, "Errore nel lavoro " + j.Name
+			return StatusError, "Errore nel lavoro " + j.Name + FailedDests(cfg, js)
 		}
 	}
-	if a.state.LastCheckStatus == "error" {
-		return StatusError, "Controllo integrità fallito"
+	for _, d := range cfg.Destinations {
+		if ds := a.state.Dests[d.ID]; ds != nil && ds.LastCheckStatus == "error" {
+			return StatusError, "Controllo integrità fallito: " + d.Name
+		}
 	}
 	if a.mount != nil {
 		return StatusIdle, "Backup aggiornati · unità cifrata sbloccata"
@@ -219,8 +275,41 @@ func (a *App) overallStatus() (Status, string) {
 	return StatusIdle, "Backup aggiornati"
 }
 
+// FailedDests restituisce " su NAS" se il lavoro ha più destinazioni e solo
+// alcune non sono riuscite, altrimenti "".
+func FailedDests(cfg config.Config, js *config.JobState) string {
+	var results []destResult
+	for _, d := range cfg.Destinations {
+		if dr := js.Dests[d.ID]; dr != nil {
+			results = append(results, destResult{name: d.Name, status: dr.LastStatus})
+		}
+	}
+	return failedOn(results)
+}
+
+// Title descrive l'operazione, per esempio "Backup: Documenti su NAS (40%)".
+func (r *Run) Title() string {
+	s := kindLabel(r.Kind)
+	if r.JobName != "" {
+		s += ": " + r.JobName
+	}
+	if r.Dest != "" {
+		prep := " su "
+		switch r.Kind {
+		case "restore":
+			prep = " da "
+		case "move":
+			prep = " verso "
+		}
+		s += prep + r.Dest
+	}
+	return fmt.Sprintf("%s (%.0f%%)", s, r.Progress.Percent)
+}
+
 func kindLabel(k string) string {
 	switch k {
+	case "move":
+		return "Copia dell'unità cifrata"
 	case "check":
 		return "Verifica"
 	case "prune":
@@ -279,7 +368,7 @@ func (a *App) end() {
 // ErrBusy indica che un'altra operazione è in corso.
 var ErrBusy = errors.New("un'altra operazione è già in corso")
 
-// runJob esegue il backup di un lavoro (bloccante).
+// runJob esegue il backup di un lavoro in tutte le sue destinazioni (bloccante).
 func (a *App) runJob(jobID string) error {
 	cfg := a.store.Get()
 	var job *config.Job
@@ -311,37 +400,130 @@ func (a *App) runJob(jobID string) error {
 	js.LastRun = time.Now()
 	js.LastStatus = "running"
 	js.LastMessage = ""
+	// Restano solo gli esiti delle destinazioni ancora scelte.
+	for id := range js.Dests {
+		if !slices.Contains(job.Destinations, id) {
+			delete(js.Dests, id)
+		}
+	}
 	a.saveStateLocked()
 	a.mu.Unlock()
 	a.changed()
 
+	// Le destinazioni sono indipendenti: se una non risponde si passa alla successiva.
 	start := time.Now()
-	sum, err := a.doBackup(ctx, *job)
+	var results []destResult
+	for _, id := range job.Destinations {
+		if ctx.Err() != nil {
+			break
+		}
+		results = append(results, a.runJobTo(ctx, *job, js, id, cfg.DestName(id)))
+	}
 
+	status, msg := summarize(results)
+	if len(results) < len(job.Destinations) {
+		status, msg = "error", "interrotto dall'utente"
+	}
 	a.mu.Lock()
 	js.LastDuration = time.Since(start).Seconds()
-	status, msg := "ok", ""
-	switch {
-	case err != nil:
-		status, msg = "error", err.Error()
-		if errors.Is(ctx.Err(), context.Canceled) {
-			msg = "interrotto dall'utente"
-		}
-	case sum.Partial:
-		status = "warning"
-		msg = fmt.Sprintf("%d file non letti (es. %s)", len(sum.Warnings), strings.Join(first(sum.Warnings, 3), "; "))
-	}
 	js.LastStatus, js.LastMessage = status, msg
-	if sum != nil && sum.SnapshotID != "" {
-		js.LastSnapshot = sum.SnapshotID
-		js.LastAdded = sum.DataAdded
-		js.LastSuccess = time.Now()
+	js.LastAdded = 0
+	saved := false
+	for _, r := range results {
+		if r.sum != nil && r.sum.SnapshotID != "" {
+			if !saved {
+				js.LastSnapshot, saved = r.sum.SnapshotID, true
+			}
+			js.LastAdded += r.sum.DataAdded
+			js.LastSuccess = time.Now()
+		}
 	}
 	a.saveStateLocked()
 	a.mu.Unlock()
 
-	a.notifyResult(cfg, *job, status, msg, sum, time.Since(start))
-	return err
+	a.notifyResult(cfg, *job, status, msg, results, time.Since(start))
+	if status == "error" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// destResult è l'esito di un lavoro in una destinazione.
+type destResult struct {
+	name        string
+	status, msg string // status: ok | warning | error
+	sum         *engine.Summary
+}
+
+// runJobTo esegue il backup di un lavoro in una destinazione e ne salva l'esito.
+func (a *App) runJobTo(ctx context.Context, job config.Job, js *config.JobState, destID, name string) destResult {
+	start := time.Now()
+	a.mu.Lock()
+	if js.Dests == nil {
+		js.Dests = map[string]*config.DestRun{}
+	}
+	dr := js.Dests[destID]
+	if dr == nil {
+		dr = &config.DestRun{}
+		js.Dests[destID] = dr
+	}
+	dr.LastRun, dr.LastStatus, dr.LastMessage = start, "running", ""
+	if a.current != nil {
+		a.current.Dest, a.current.Progress = name, engine.Progress{}
+	}
+	a.saveStateLocked()
+	a.mu.Unlock()
+	a.changed()
+
+	sum, err := a.doBackup(ctx, job, destID)
+	res := destResult{name: name, status: "ok", sum: sum}
+	switch {
+	case err != nil:
+		res.status, res.msg = "error", err.Error()
+		if errors.Is(ctx.Err(), context.Canceled) {
+			res.msg = "interrotto dall'utente"
+		}
+		a.logger.Printf("lavoro %q su %s: %s", job.Name, name, res.msg)
+	case sum.Partial:
+		res.status = "warning"
+		res.msg = fmt.Sprintf("%d file non letti (es. %s)", len(sum.Warnings), strings.Join(first(sum.Warnings, 3), "; "))
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dr.LastStatus, dr.LastMessage = res.status, res.msg
+	if sum != nil && sum.SnapshotID != "" {
+		dr.LastSnapshot, dr.LastAdded, dr.LastSuccess = sum.SnapshotID, sum.DataAdded, time.Now()
+	}
+	a.saveStateLocked()
+	return res
+}
+
+// summarize riunisce gli esiti: vale il peggiore, e se le destinazioni sono
+// più d'una il messaggio dice com'è andata in ognuna.
+func summarize(results []destResult) (status, msg string) {
+	if len(results) == 0 {
+		return "error", "nessuna destinazione scelta per questo lavoro"
+	}
+	if len(results) == 1 {
+		return results[0].status, results[0].msg
+	}
+	rank := map[string]int{"ok": 0, "warning": 1, "error": 2}
+	status = "ok"
+	var parts []string
+	for _, r := range results {
+		if rank[r.status] > rank[status] {
+			status = r.status
+		}
+		m := r.msg
+		if r.status == "ok" {
+			m = "riuscito"
+		}
+		parts = append(parts, r.name+": "+m)
+	}
+	if status == "ok" {
+		return status, ""
+	}
+	return status, strings.Join(parts, "\n")
 }
 
 func first1(s string, n int) string {
@@ -358,8 +540,8 @@ func first(s []string, n int) []string {
 	return s
 }
 
-func (a *App) doBackup(ctx context.Context, job config.Job) (*engine.Summary, error) {
-	r, err := a.restic()
+func (a *App) doBackup(ctx context.Context, job config.Job, destID string) (*engine.Summary, error) {
+	r, err := a.restic(destID)
 	if err != nil {
 		return nil, err
 	}
@@ -388,10 +570,12 @@ func (a *App) doBackup(ctx context.Context, job config.Job) (*engine.Summary, er
 	return sum, nil
 }
 
-func (a *App) notifyResult(cfg config.Config, job config.Job, status, msg string, sum *engine.Summary, dur time.Duration) {
+func (a *App) notifyResult(cfg config.Config, job config.Job, status, msg string, results []destResult, dur time.Duration) {
+	// Se una parte delle copie è riuscita, si dice subito dove manca.
+	failed := failedOn(results)
 	switch status {
 	case "error":
-		_ = a.toast("Backup fallito: "+job.Name, first1(msg, 180))
+		_ = a.toast("Backup fallito"+failed+": "+job.Name, first1(msg, 180))
 	case "warning":
 		_ = a.toast("Backup con avvisi: "+job.Name, first1(msg, 180))
 	}
@@ -404,22 +588,50 @@ func (a *App) notifyResult(cfg config.Config, job config.Job, status, msg string
 		return
 	}
 	labels := map[string]string{"ok": "completato", "warning": "completato con avvisi", "error": "FALLITO"}
-	subject := fmt.Sprintf("[RondoBackup] %s – backup %s su %s", job.Name, labels[status], a.Hostname)
+	label := labels[status]
+	if status == "error" {
+		label += failed
+	}
+	subject := fmt.Sprintf("[RondoBackup] %s – backup %s, PC %s", job.Name, label, a.Hostname)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Lavoro: %s\nPC: %s\nEsito: %s\nData: %s\nDurata: %s\n", job.Name, a.Hostname, labels[status],
+	fmt.Fprintf(&b, "Lavoro: %s\nPC: %s\nEsito: %s\nData: %s\nDurata: %s\n", job.Name, a.Hostname, label,
 		time.Now().Format("02/01/2006 15:04"), dur.Round(time.Second))
-	if msg != "" {
+	if len(results) == 0 {
 		fmt.Fprintf(&b, "\nDettagli:\n%s\n", msg)
 	}
-	if sum != nil && sum.SnapshotID != "" {
-		fmt.Fprintf(&b, "\nSnapshot: %s\nFile nuovi: %d, modificati: %d, invariati: %d\nDati aggiunti: %s\n",
-			sum.SnapshotID, sum.FilesNew, sum.FilesChanged, sum.FilesUnchanged, HumanBytes(sum.DataAdded))
-		if len(sum.Warnings) > 0 {
-			fmt.Fprintf(&b, "\nFile non letti:\n- %s\n", strings.Join(sum.Warnings, "\n- "))
+	for _, r := range results {
+		fmt.Fprintf(&b, "\n--- %s: %s ---\n", r.name, labels[r.status])
+		if r.msg != "" {
+			fmt.Fprintf(&b, "%s\n", r.msg)
 		}
+		if sum := r.sum; sum != nil && sum.SnapshotID != "" {
+			fmt.Fprintf(&b, "Snapshot: %s\nFile nuovi: %d, modificati: %d, invariati: %d\nDati aggiunti: %s\n",
+				sum.SnapshotID, sum.FilesNew, sum.FilesChanged, sum.FilesUnchanged, HumanBytes(sum.DataAdded))
+			if len(sum.Warnings) > 0 {
+				fmt.Fprintf(&b, "File non letti:\n- %s\n", strings.Join(sum.Warnings, "\n- "))
+			}
+		}
+	}
+	if len(results) > 0 && len(results) < len(job.Destinations) {
+		fmt.Fprintf(&b, "\n%s\n", msg)
 	}
 	fmt.Fprintf(&b, "\nIl registro completo è in RondoBackup, sezione Registro.\n")
 	a.sendMail(subject, b.String())
+}
+
+// failedOn restituisce " su NAS" se il lavoro ha più destinazioni e solo
+// alcune non sono riuscite, altrimenti "".
+func failedOn(results []destResult) string {
+	var bad []string
+	for _, r := range results {
+		if r.status == "error" {
+			bad = append(bad, r.name)
+		}
+	}
+	if len(bad) == 0 || len(bad) == len(results) {
+		return ""
+	}
+	return " su " + strings.Join(bad, " e ")
 }
 
 // sendMail invia una mail (gli errori finiscono nel log).
@@ -441,10 +653,24 @@ func (a *App) sendMail(subject, body string) error {
 	return nil
 }
 
-// maintenance esegue pulizia (prune) o verifica (check) del repository.
-func (a *App) maintenance(kind string) error {
+// maintenanceRetry è dopo quanto si riprova la manutenzione automatica se la
+// destinazione non risponde o la pulizia non riesce.
+const maintenanceRetry = 6 * time.Hour
+
+// maintenance esegue pulizia (prune) o verifica (check) nelle destinazioni
+// indicate, tutte quelle pronte se ids è vuoto. scheduled dice che è partita
+// da sola: in quel caso una destinazione spenta non è un errore, si riprova.
+func (a *App) maintenance(kind string, ids []string, scheduled bool) error {
 	if err := a.ready(); err != nil {
 		return err
+	}
+	cfg := a.store.Get()
+	if len(ids) == 0 {
+		for _, d := range cfg.Destinations {
+			if d.Initialized {
+				ids = append(ids, d.ID)
+			}
+		}
 	}
 	ctx, ok := a.begin(kind, config.Job{Name: "repository"})
 	if !ok {
@@ -453,9 +679,41 @@ func (a *App) maintenance(kind string) error {
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 	defer a.end()
+	var errs []error
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := a.maintainDest(ctx, cfg, kind, id, scheduled); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", cfg.DestName(id), err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (a *App) maintainDest(ctx context.Context, cfg config.Config, kind, id string, scheduled bool) error {
+	name := cfg.DestName(id)
+	a.mu.Lock()
+	if a.current != nil {
+		a.current.Dest = name
+	}
+	a.mu.Unlock()
 	a.changed()
-	cfg := a.store.Get()
-	r, err := a.restic()
+	if d := cfg.Dest(id); d != nil {
+		if err := sshsetup.Reachable(d.Host, d.Port); err != nil {
+			if scheduled {
+				a.logger.Printf("%s rimandata: %s non risponde (%v)", strings.ToLower(kindLabel(kind)), name, err)
+				a.mu.Lock()
+				a.destStateLocked(id).RetryAfter = time.Now().Add(maintenanceRetry)
+				a.saveStateLocked()
+				a.mu.Unlock()
+				return nil
+			}
+			_ = a.toast(kindLabel(kind)+" non eseguita", name+" non risponde: controlla che sia acceso e collegato.")
+			return err
+		}
+	}
+	r, err := a.restic(id)
 	if err == nil {
 		_ = r.Unlock(ctx)
 		if kind == "prune" {
@@ -464,32 +722,47 @@ func (a *App) maintenance(kind string) error {
 			err = r.Check(ctx, cfg.Maintenance.CheckReadDataPercent)
 		}
 	}
+	if ctx.Err() != nil {
+		return errors.New("interrotto dall'utente")
+	}
 	a.mu.Lock()
-	if kind == "prune" {
-		if err == nil {
-			a.state.LastPrune = time.Now()
-		}
-	} else {
-		a.state.LastCheck = time.Now()
-		a.state.LastCheckStatus = "ok"
+	ds := a.destStateLocked(id)
+	ds.RetryAfter = time.Time{}
+	switch {
+	case kind == "check":
+		ds.LastCheck, ds.LastCheckStatus = time.Now(), "ok"
 		if err != nil {
-			a.state.LastCheckStatus = "error"
+			ds.LastCheckStatus = "error"
 		}
+	case err == nil:
+		ds.LastPrune = time.Now()
+	default:
+		ds.RetryAfter = time.Now().Add(maintenanceRetry)
 	}
 	a.saveStateLocked()
 	a.mu.Unlock()
 	if err != nil {
-		_ = a.toast(kindLabel(kind)+" del repository fallita", first1(err.Error(), 180))
-	}
-	if err != nil && cfg.SMTP.Enabled {
-		a.sendMail(fmt.Sprintf("[RondoBackup] %s del repository FALLITA su %s", kindLabel(kind), a.Hostname),
-			fmt.Sprintf("Operazione: %s\nPC: %s\nErrore:\n%s\n", kindLabel(kind), a.Hostname, err))
+		_ = a.toast(kindLabel(kind)+" fallita: "+name, first1(err.Error(), 180))
+		if cfg.SMTP.Enabled {
+			a.sendMail(fmt.Sprintf("[RondoBackup] %s FALLITA su %s, PC %s", kindLabel(kind), name, a.Hostname),
+				fmt.Sprintf("Operazione: %s\nDestinazione: %s\nPC: %s\nErrore:\n%s\n", kindLabel(kind), name, a.Hostname, err))
+		}
 	}
 	return err
 }
 
-// restore ripristina file da uno snapshot (bloccante).
-func (a *App) restore(snapshotID, target string, includes []string) error {
+// destStateLocked restituisce lo stato di una destinazione, creandolo se manca.
+func (a *App) destStateLocked(id string) *config.DestState {
+	ds := a.state.Dests[id]
+	if ds == nil {
+		ds = &config.DestState{}
+		a.state.Dests[id] = ds
+	}
+	return ds
+}
+
+// restore ripristina file da uno snapshot di una destinazione (bloccante).
+func (a *App) restore(destID, snapshotID, target string, includes []string) error {
 	ctx, ok := a.begin("restore", config.Job{Name: snapshotID})
 	if !ok {
 		return ErrBusy
@@ -497,8 +770,12 @@ func (a *App) restore(snapshotID, target string, includes []string) error {
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 	defer a.end()
+	cfg := a.store.Get()
+	a.mu.Lock()
+	a.current.Dest = cfg.DestName(destID)
+	a.mu.Unlock()
 	a.changed()
-	r, err := a.restic()
+	r, err := a.restic(destID)
 	if err != nil {
 		return err
 	}
@@ -564,28 +841,35 @@ func (a *App) tick() {
 	}
 	// Manutenzione periodica, solo quando non ci sono backup in coda.
 	m := cfg.Maintenance
-	a.mu.Lock()
-	lastPrune, lastCheck := a.state.LastPrune, a.state.LastCheck
-	a.mu.Unlock()
-	if lastPrune.IsZero() || lastCheck.IsZero() {
-		// Prima esecuzione: si parte a contare da ora.
+	for _, d := range cfg.Destinations {
+		if !d.Initialized {
+			continue
+		}
 		a.mu.Lock()
-		if a.state.LastPrune.IsZero() {
-			a.state.LastPrune = now
+		ds := a.destStateLocked(d.ID)
+		if ds.LastPrune.IsZero() || ds.LastCheck.IsZero() {
+			// Prima esecuzione: si parte a contare da ora.
+			if ds.LastPrune.IsZero() {
+				ds.LastPrune = now
+			}
+			if ds.LastCheck.IsZero() {
+				ds.LastCheck = now
+			}
+			a.saveStateLocked()
 		}
-		if a.state.LastCheck.IsZero() {
-			a.state.LastCheck = now
-		}
-		a.saveStateLocked()
+		st := *ds
 		a.mu.Unlock()
-		return
-	}
-	if m.PruneEveryDays > 0 && now.Sub(lastPrune) > time.Duration(m.PruneEveryDays)*24*time.Hour {
-		_ = a.maintenance("prune")
-		return
-	}
-	if m.CheckEveryDays > 0 && now.Sub(lastCheck) > time.Duration(m.CheckEveryDays)*24*time.Hour {
-		_ = a.maintenance("check")
+		if now.Before(st.RetryAfter) {
+			continue
+		}
+		if m.PruneEveryDays > 0 && now.Sub(st.LastPrune) > time.Duration(m.PruneEveryDays)*24*time.Hour {
+			_ = a.maintenance("prune", []string{d.ID}, true)
+			return
+		}
+		if m.CheckEveryDays > 0 && now.Sub(st.LastCheck) > time.Duration(m.CheckEveryDays)*24*time.Hour {
+			_ = a.maintenance("check", []string{d.ID}, true)
+			return
+		}
 	}
 }
 

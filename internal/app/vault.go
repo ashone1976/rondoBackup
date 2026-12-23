@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"rondobackup/internal/config"
+	"rondobackup/internal/engine"
 	"rondobackup/internal/platform"
 	"rondobackup/internal/secret"
 	"rondobackup/internal/sshsetup"
@@ -25,10 +26,11 @@ var (
 type VaultStatus struct {
 	Configured  bool      `json:"configured"`
 	Mounted     bool      `json:"mounted"`
-	Busy        string    `json:"busy"` // "", "mounting", "unmounting"
+	Busy        string    `json:"busy"` // "", "mounting", "unmounting", "moving"
 	Pending     int       `json:"pending"`
 	Drive       string    `json:"drive"`
 	Path        string    `json:"path"`
+	Destination string    `json:"destination"` // nome della destinazione
 	Fails       int       `json:"fails"`
 	LockedUntil time.Time `json:"locked_until"`
 	Error       string    `json:"error"`
@@ -37,7 +39,8 @@ type VaultStatus struct {
 
 // vaultStatus restituisce lo stato dell'unità cifrata.
 func (a *App) vaultStatus() VaultStatus {
-	c := a.store.Get().Vault
+	cfg := a.store.Get()
+	c := cfg.Vault
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := VaultStatus{
@@ -47,6 +50,7 @@ func (a *App) vaultStatus() VaultStatus {
 		Pending:     a.vaultPending,
 		Drive:       c.Drive,
 		Path:        c.Path,
+		Destination: cfg.DestName(c.Destination),
 		Fails:       a.state.VaultFails,
 		LockedUntil: a.state.VaultLockedUntil,
 		Error:       a.vaultErr,
@@ -58,81 +62,170 @@ func (a *App) vaultStatus() VaultStatus {
 	return st
 }
 
-func (a *App) rclone() (*vault.Rclone, error) {
+// rclone prepara rclone per la cartella path di una destinazione.
+func (a *App) rclone(destID, path string) (*vault.Rclone, error) {
 	bin := platform.FindRclone()
 	if bin == "" {
 		return nil, errors.New("rclone.exe non trovato accanto a RondoBackup.exe")
 	}
-	cfg := a.store.Get()
-	s := cfg.Storage
-	if s.HostKeyFingerprint == "" {
-		return nil, errors.New("configura prima la destinazione (impronta del server e chiave SSH)")
+	s, err := a.dest(destID)
+	if err != nil {
+		return nil, err
 	}
-	algos, err := sshsetup.PinnedAlgorithms(a.knownHosts)
+	if s.HostKeyFingerprint == "" {
+		return nil, fmt.Errorf("completa prima la destinazione «%s» (impronta del server e chiave SSH)", s.Name)
+	}
+	kh := a.knownHosts(destID)
+	algos, err := sshsetup.PinnedAlgorithms(kh)
 	if err != nil {
 		return nil, err
 	}
 	return &vault.Rclone{
 		Bin: bin,
-		Remote: vault.Remote{Host: s.Host, Port: s.Port, User: s.User, Path: cfg.Vault.Path,
-			KeyFile: a.keyFile, KnownHosts: a.knownHosts, HostKeyAlg: algos[0]},
+		Remote: vault.Remote{Host: s.Host, Port: s.Port, User: s.User, Path: path,
+			KeyFile: a.keyFile, KnownHosts: kh, HostKeyAlg: algos[0]},
 		Log: a.logOut,
 	}, nil
 }
 
-func validVaultSettings(cfg config.Config, path, drive, cacheSize string) (string, string, string, error) {
-	path = strings.Trim(strings.TrimSpace(path), "/")
-	drive = strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(drive), ":"))
-	cacheSize = strings.ToUpper(strings.TrimSpace(cacheSize))
-	if path == "" || strings.ContainsAny(path, "\"'`$;|&<>\\\n\r:") {
-		return "", "", "", errors.New("cartella remota non valida")
-	}
-	if path == strings.Trim(cfg.Storage.Path, "/") {
-		return "", "", "", errors.New("usa una cartella diversa da quella dei backup")
-	}
-	if !driveRe.MatchString(drive) {
-		return "", "", "", errors.New("lettera di unità non valida (D-Z)")
-	}
-	if !sizeRe.MatchString(cacheSize) {
-		return "", "", "", errors.New("dimensione cache non valida (es. 10G)")
-	}
-	return path, drive, cacheSize, nil
+// vaultRclone prepara rclone per la cartella dell'unità cifrata.
+func (a *App) vaultRclone() (*vault.Rclone, error) {
+	v := a.store.Get().Vault
+	return a.rclone(v.Destination, v.Path)
 }
 
-// vaultSettings cambia cartella remota, lettera e cache (a unità bloccata),
-// per esempio dopo aver spostato i file su un sub-account.
-func (a *App) vaultSettings(path, drive, cacheSize string) error {
-	st := a.vaultStatus()
-	if st.Mounted || st.Busy != "" {
-		return errors.New("blocca prima l'unità")
+// cleanVault sistema e controlla destinazione, cartella, lettera e cache.
+func cleanVault(cfg config.Config, v config.Vault) (config.Vault, error) {
+	v.Path = strings.Trim(strings.TrimSpace(v.Path), "/")
+	v.Drive = strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(v.Drive), ":"))
+	v.CacheMaxSize = strings.ToUpper(strings.TrimSpace(v.CacheMaxSize))
+	d := cfg.Dest(v.Destination)
+	if d == nil {
+		return v, errors.New("scegli la destinazione dell'unità cifrata")
 	}
-	a.logger.Printf("unità cifrata: impostazioni cambiate (cartella %s, unità %s:)", path, drive)
-	return a.store.Update(func(c *config.Config) error {
-		c.Vault.Path, c.Vault.Drive, c.Vault.CacheMaxSize = path, drive, cacheSize
-		return nil
-	})
+	if v.Path == "" || strings.ContainsAny(v.Path, "\"'`$;|&<>\\\n\r:") {
+		return v, errors.New("cartella remota non valida")
+	}
+	if v.Path == strings.Trim(d.Path, "/") {
+		return v, errors.New("usa una cartella diversa da quella dei backup")
+	}
+	if !driveRe.MatchString(v.Drive) {
+		return v, errors.New("lettera di unità non valida (D-Z)")
+	}
+	if !sizeRe.MatchString(v.CacheMaxSize) {
+		return v, errors.New("dimensione cache non valida (es. 10G)")
+	}
+	return v, nil
+}
+
+func setVault(c *config.Config, v config.Vault) {
+	c.Vault.Destination, c.Vault.Path, c.Vault.Drive, c.Vault.CacheMaxSize = v.Destination, v.Path, v.Drive, v.CacheMaxSize
+}
+
+// vaultSettings cambia destinazione, cartella, lettera e cache dell'unità. Se
+// è aperta la chiude dopo aver caricato le modifiche e poi la riapre. Con
+// copyFiles copia prima i file nella nuova posizione; quelli vecchi restano
+// dov'erano. Se qualcosa non riesce, l'unità resta com'era.
+func (a *App) vaultSettings(v config.Vault, code string, copyFiles bool) error {
+	sec, err := a.openSecret(code)
+	if err != nil {
+		return err
+	}
+	cfg := a.store.Get()
+	cur := cfg.Vault
+	moved := cur.Destination != v.Destination || cur.Path != v.Path
+	if moved && copyFiles && cur.Destination == v.Destination &&
+		(strings.HasPrefix(v.Path+"/", cur.Path+"/") || strings.HasPrefix(cur.Path+"/", v.Path+"/")) {
+		return errors.New("la nuova cartella non può stare dentro quella attuale, né contenerla")
+	}
+	ctx := context.Background()
+	var from, to *vault.Rclone
+	if moved {
+		// Prima di chiudere l'unità si controlla che la nuova posizione sia usabile.
+		if to, err = a.rclone(v.Destination, v.Path); err != nil {
+			return err
+		}
+		initCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err = to.Init(initCtx, sec)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("%s: %w", cfg.DestName(v.Destination), err)
+		}
+	}
+	if moved && copyFiles {
+		if from, err = a.rclone(cur.Destination, cur.Path); err != nil {
+			return err
+		}
+		c, ok := a.begin("move", config.Job{})
+		if !ok {
+			return ErrBusy
+		}
+		ctx = c
+		defer a.end()
+		a.mu.Lock()
+		a.current.Dest = cfg.DestName(v.Destination)
+		a.mu.Unlock()
+		a.changed()
+	}
+
+	if err := a.vaultLock(); err != nil {
+		return fmt.Errorf("l'unità non si è chiusa bene, non ho cambiato nulla: %w", err)
+	}
+	a.mu.Lock()
+	if a.vaultBusy != "" || a.mount != nil {
+		a.mu.Unlock()
+		return errors.New("l'unità è in uso: riprova tra poco")
+	}
+	a.vaultBusy = "moving" // finché dura nessuno può montarla
+	a.mu.Unlock()
+	a.changed()
+
+	if from != nil {
+		a.logger.Printf("unità cifrata: copia da %s a %s", cfg.DestName(cur.Destination), cfg.DestName(v.Destination))
+		err = from.CopyTo(ctx, to, func(p vault.CopyProgress) {
+			a.mu.Lock()
+			if a.current != nil {
+				a.current.Progress = engine.Progress{Percent: p.Percent(), TotalFiles: p.TotalFiles, FilesDone: p.Files,
+					TotalBytes: p.TotalBytes, BytesDone: p.Bytes, ETA: p.ETA}
+			}
+			a.mu.Unlock()
+			a.changed()
+		})
+		if ctx.Err() != nil {
+			err = errors.New("copia interrotta: l'unità resta dov'era, e la prossima volta la copia riprende da qui")
+		}
+	}
+	if err == nil {
+		err = a.store.Update(func(c *config.Config) error { setVault(c, v); return nil })
+	}
+	if err == nil {
+		a.logger.Printf("unità cifrata: ora su %s, cartella %s, unità %s:", cfg.DestName(v.Destination), v.Path, v.Drive)
+	} else {
+		a.logger.Printf("unità cifrata: impostazioni non cambiate: %v", err)
+	}
+	a.mu.Lock()
+	a.vaultBusy = ""
+	real := a.view == ViewReal
+	a.mu.Unlock()
+	a.changed()
+	if real {
+		go a.mountWith(sec)
+	} else {
+		clear(sec[:])
+	}
+	return err
 }
 
 // vaultCreate crea l'unità cifrata protetta da code e la monta.
 // Restituisce il kit di recupero.
-func (a *App) vaultCreate(path, drive, cacheSize, code string) (string, error) {
-	path, drive, cacheSize, err := validVaultSettings(a.store.Get(), path, drive, cacheSize)
-	if err != nil {
-		return "", err
-	}
+func (a *App) vaultCreate(v config.Vault, code string) (string, error) {
 	if err := vault.CheckCode(code); err != nil {
 		return "", err
 	}
 	if a.vaultStatus().Configured {
 		return "", errors.New("l'unità cifrata è già configurata")
 	}
-	if err := a.store.Update(func(c *config.Config) error {
-		c.Vault.Path, c.Vault.Drive, c.Vault.CacheMaxSize = path, drive, cacheSize
-		return nil
-	}); err != nil {
-		return "", err
-	}
-	rc, err := a.rclone()
+	rc, err := a.rclone(v.Destination, v.Path)
 	if err != nil {
 		return "", err
 	}
@@ -150,13 +243,14 @@ func (a *App) vaultCreate(path, drive, cacheSize, code string) (string, error) {
 		return "", err
 	}
 	if err := a.store.Update(func(c *config.Config) error {
+		setVault(c, v)
 		c.Vault.Enabled = true
 		c.Vault.KeyEnc = enc
 		return nil
 	}); err != nil {
 		return "", err
 	}
-	a.logger.Printf("unità cifrata creata in %s", path)
+	a.logger.Printf("unità cifrata creata in %s", v.Path)
 	kit := a.vaultKit(sec)
 	go a.mountWith(sec)
 	return kit, nil
@@ -285,7 +379,7 @@ func (a *App) VaultUnlock(code string) error {
 	a.changed()
 	go func() {
 		// Se il blocco precedente sta ancora caricando le modifiche, si aspetta.
-		for a.vaultStatus().Busy == "unmounting" {
+		for b := a.vaultStatus().Busy; b == "unmounting" || b == "moving"; b = a.vaultStatus().Busy {
 			time.Sleep(500 * time.Millisecond)
 		}
 		if a.View() == ViewReal {
@@ -306,7 +400,7 @@ func (a *App) mountWith(sec *vault.Secret) {
 	a.changed()
 
 	var m *vault.Mount
-	rc, err := a.rclone()
+	rc, err := a.vaultRclone()
 	if err == nil {
 		c := a.store.Get().Vault
 		m, err = rc.Mount(sec, vault.MountOptions{
@@ -425,13 +519,16 @@ func (a *App) vaultKit(sec *vault.Secret) string {
 
 func vaultKitText(cfg config.Config, hostname string, sec *vault.Secret) string {
 	p1, p2 := sec.Passwords()
-	s := cfg.Storage
+	var s config.Storage
+	if d := cfg.Dest(cfg.Vault.Destination); d != nil {
+		s = *d
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "RONDOBACKUP - KIT DI RECUPERO DELL'UNITÀ CIFRATA\n")
 	fmt.Fprintf(&b, "Generato il %s sul PC %s\n\n", time.Now().Format("02/01/2006 15:04"), hostname)
 	fmt.Fprintf(&b, "CONSERVARE STAMPATO IN UN LUOGO SICURO, LONTANO DAL PC.\n")
 	fmt.Fprintf(&b, "Queste due chiavi aprono l'unità anche senza il codice e senza RondoBackup.\n\n")
-	fmt.Fprintf(&b, "Server:     %s@%s porta %d\n", s.User, s.Host, s.Port)
+	fmt.Fprintf(&b, "Destinazione: %s\nServer:     %s@%s porta %d\n", s.Name, s.User, s.Host, s.Port)
 	fmt.Fprintf(&b, "Cartella:   %s\n", cfg.Vault.Path)
 	fmt.Fprintf(&b, "Chiave 1 (password):  %s\n", p1)
 	fmt.Fprintf(&b, "Chiave 2 (password2): %s\n\n", p2)

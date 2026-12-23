@@ -18,7 +18,7 @@ import (
 const goodCode = "codice-giusto-1"
 
 // segreti sono i valori veri che non devono mai comparire senza il codice.
-var segreti = []string{"u999999", "PazientiVeri", "cartella-vera", "rondovault", "utente-vero@example.com", "smtp.vero", "SHA256:vera", "errore-vero", "repo-vero"}
+var segreti = []string{"u999999", "PazientiVeri", "cartella-vera", "rondovault", "utente-vero@example.com", "smtp.vero", "SHA256:vera", "errore-vero", "repo-vero", "NasVero", "192.168.77.7"}
 
 func lockedApp(t *testing.T) *App {
 	t.Helper()
@@ -34,13 +34,16 @@ func lockedApp(t *testing.T) *App {
 		t.Fatal(err)
 	}
 	_ = setup.store.Update(func(c *config.Config) error {
-		c.Storage = config.Storage{Host: "u999999.your-storagebox.de", Port: 23, User: "u999999", Path: "repo-vero", Initialized: true, HostKeyFingerprint: "SHA256:vera", Compression: "auto"}
-		c.Jobs = []config.Job{{ID: "aaaa", Name: "PazientiVeri", Enabled: true, Paths: []string{"/cartella-vera"}, Schedule: config.Schedule{Mode: "manual"}}}
+		c.Destinations = []config.Storage{{ID: config.MainID, Name: "NasVero", Host: "u999999.your-storagebox.de", Port: 23, User: "u999999", Path: "repo-vero", Initialized: true, HostKeyFingerprint: "SHA256:vera", Compression: "auto"},
+			{ID: "bbbb", Name: "NasVero 2", Host: "192.168.77.7", Port: 22, User: "u", Path: "p", Initialized: true, HostKeyFingerprint: "SHA256:vera", Compression: "auto"}}
+		c.Jobs = []config.Job{{ID: "aaaa", Name: "PazientiVeri", Enabled: true, Destinations: []string{config.MainID, "bbbb"}, Paths: []string{"/cartella-vera"}, Schedule: config.Schedule{Mode: "manual"}}}
 		c.SMTP = config.SMTP{Enabled: true, Host: "smtp.vero", To: []string{"utente-vero@example.com"}}
-		c.Vault = config.Vault{Enabled: true, Path: "rondovault/x", Drive: "S", CacheMaxSize: "10G", KeyEnc: enc}
+		c.Vault = config.Vault{Enabled: true, Destination: "bbbb", Path: "rondovault/x", Drive: "S", CacheMaxSize: "10G", KeyEnc: enc}
 		return nil
 	})
-	setup.state.Jobs["aaaa"] = &config.JobState{LastRun: time.Now(), LastStatus: "error", LastMessage: "errore-vero"}
+	setup.state.Jobs["aaaa"] = &config.JobState{LastRun: time.Now(), LastStatus: "error", LastMessage: "errore-vero",
+		Dests: map[string]*config.DestRun{"bbbb": {LastStatus: "error", LastMessage: "errore-vero"}}}
+	setup.state.Dests["bbbb"] = &config.DestState{LastCheckStatus: "error"}
 	setup.saveStateLocked()
 	setup.logger.Printf("PazientiVeri errore-vero")
 	a, err := New(dir)
@@ -57,22 +60,22 @@ func dump(t *testing.T, a *App, code string) string {
 	ctx := context.Background()
 	st, run := a.State()
 	s, msg := a.OverallStatus()
-	snaps, err := a.Snapshots(ctx, "")
+	snaps, err := a.Snapshots(ctx, config.MainID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var nodes []engine.Node
 	for _, sn := range snaps {
-		n, err := a.ListFiles(ctx, sn.ID, "")
+		n, err := a.ListFiles(ctx, config.MainID, sn.ID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		nodes = append(nodes, n...)
 	}
 	log, _ := a.LogText()
-	kit, _ := a.RecoveryKit()
+	kit, _ := a.RecoveryKit(config.MainID)
 	pub, _ := a.PublicKey()
-	fp, _ := a.ProbeHostKey()
+	fp, _ := a.ProbeHostKey(config.MainID)
 	vkit, _ := a.VaultKit(code)
 	b, _ := json.Marshal([]any{a.Config(), st, run, s, msg, snaps, nodes, log, kit, pub, fp, vkit, a.DataDir(), a.VaultStatus(), a.ExistingPublicKey()})
 	return string(b)
@@ -134,13 +137,13 @@ func TestDecoyNeverTouchesRealConfig(t *testing.T) {
 		t.Error("le modifiche finte devono vedersi")
 	}
 	_ = a.SaveStartup(false, false, config.Maintenance{})
-	_ = a.SaveStorage(config.Storage{Host: "x", User: "y", Path: "z"})
-	_ = a.VaultSettings("altro/pc", "T", "5G")
-	_ = a.ConfirmHostKey("SHA256:x")
-	_, _ = a.CreateRepo()
-	_ = a.ConnectRepo("x")
-	_ = a.InstallKey("x")
-	_ = a.TestKey()
+	_, _ = a.SaveDestination(config.Storage{Name: "n", Host: "x", User: "y", Path: "z"})
+	_ = a.VaultSettings(config.Vault{Destination: config.MainID, Path: "altro/pc", Drive: "T", CacheMaxSize: "5G"}, "sbagliato", true)
+	_ = a.ConfirmHostKey(config.MainID, "SHA256:x")
+	_, _ = a.CreateRepo(config.MainID)
+	_ = a.ConnectRepo(config.MainID, "x")
+	_ = a.InstallKey(config.MainID, "x")
+	_ = a.TestKey(config.MainID)
 	_ = a.SendMail("x", "y")
 	if err := a.VaultChangeCode("sbagliato", "nuovo-codice"); err != nil {
 		t.Error(err)
@@ -192,14 +195,14 @@ func TestDecoyBackupAndRestoreAreConsistent(t *testing.T) {
 	_ = a.VaultUnlock("sbagliato")
 	ctx := context.Background()
 	id := a.Config().Jobs[0].ID
-	before, _ := a.Snapshots(ctx, id)
+	before, _ := a.Snapshots(ctx, config.MainID, id)
 	if len(before) < 10 {
 		t.Fatalf("poche versioni: %d", len(before))
 	}
 	if err := a.RunJob(id); err != nil {
 		t.Fatal(err)
 	}
-	snaps, _ := a.Snapshots(ctx, id)
+	snaps, _ := a.Snapshots(ctx, config.MainID, id)
 	if len(snaps) != len(before)+1 {
 		t.Errorf("versioni %d, attese %d", len(snaps), len(before)+1)
 	}
@@ -208,7 +211,7 @@ func TestDecoyBackupAndRestoreAreConsistent(t *testing.T) {
 		t.Errorf("stato %+v, versione %s", js, snaps[0].ID)
 	}
 	target := t.TempDir()
-	if err := a.Restore(snaps[0].ID, target, nil); err != nil {
+	if err := a.Restore(config.MainID, snaps[0].ID, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	var files, size int64
@@ -264,7 +267,7 @@ func TestNothingReadableOnDisk(t *testing.T) {
 	_ = os.WriteFile(logFile(a)+".1", []byte("PazientiVeri vecchissimo\n"), 0o600)
 	_ = os.MkdirAll(filepath.Join(dir, "ssh"), 0o700)
 	key, _ := randomKey("")
-	_ = os.WriteFile(a.knownHosts, []byte("[u999999.your-storagebox.de]:23 "+key+"\n"), 0o600)
+	_ = os.WriteFile(a.knownHosts(config.MainID), []byte("[u999999.your-storagebox.de]:23 "+key+"\n"), 0o600)
 
 	b, err := New(dir)
 	if err != nil {

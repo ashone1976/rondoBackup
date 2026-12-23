@@ -82,6 +82,15 @@ function showTab(name) {
   if (name === 'restore') fillRestoreJobs();
 }
 
+// ---------- destinazioni: aiuti ----------
+const destNames = (ids) => (ids || []).map((id) => (S.destinations.find((d) => d.id === id) || { name: 'destinazione rimossa' }).name).join(', ');
+// fillDests riempie un <select> con le destinazioni, tenendo la scelta fatta.
+function fillDests(sel, list, value) {
+  const cur = value !== undefined ? value : sel.value;
+  sel.replaceChildren(...list.map((d) => el('option', { value: d.id }, d.name)));
+  if (list.some((d) => d.id === cur)) sel.value = cur;
+}
+
 // ---------- stato ----------
 async function refresh() {
   try {
@@ -125,16 +134,16 @@ function renderOverall() {
 function renderHome() {
   const banner = $('#setup-banner');
   banner.classList.toggle('hidden', !S.ready_error);
-  banner.textContent = S.ready_error ? 'Da completare: ' + S.ready_error + '. Vai su "Destinazione".' : '';
+  banner.textContent = S.ready_error ? 'Da completare: ' + S.ready_error + '. Vai su "Destinazioni".' : '';
 
   const run = S.run;
   $('#run-card').classList.toggle('hidden', !run);
   if (run) {
-    const kinds = { backup: 'Backup', check: 'Verifica integrità', prune: 'Pulizia', restore: 'Ripristino' };
-    $('#run-title').textContent = `${kinds[run.kind] || run.kind}: ${run.job_name}`;
+    const kinds = { backup: 'Backup', check: 'Verifica integrità', prune: 'Pulizia', restore: 'Ripristino', move: 'Copia dell\'unità cifrata' };
+    $('#run-title').textContent = [kinds[run.kind] || run.kind, run.job_name, run.dest].filter(Boolean).join(' · ');
     const p = run.progress || {};
     $('#run-bar').style.width = (p.percent || 0).toFixed(1) + '%';
-    $('#run-detail').textContent = run.kind === 'backup'
+    $('#run-detail').textContent = (run.kind === 'backup' || run.kind === 'move')
       ? `${(p.percent || 0).toFixed(1)}% · ${p.files_done || 0}/${p.total_files || 0} file · ${bytes(p.bytes_done)} di ${bytes(p.total_bytes)}` + (p.eta_sec ? ` · circa ${Math.ceil(p.eta_sec / 60)} min` : '') + (p.current ? `\n${p.current}` : '')
       : 'Iniziato ' + fmtDate(run.started);
   }
@@ -150,18 +159,22 @@ function renderHome() {
       el('div', { class: 'kv small' },
         el('span', {}, 'Ultimo backup riuscito'), el('span', {}, fmtDate(st.last_success)),
         el('span', {}, 'Prossimo'), el('span', {}, j.next_run ? fmtDate(j.next_run) : describeSchedule(j.schedule)),
+        el('span', {}, 'Dove salva'), el('span', {}, destNames(j.destinations)),
         el('span', {}, 'Dati aggiunti'), el('span', {}, st.last_snapshot ? bytes(st.last_added_bytes) : '–')),
-      st.last_message ? el('p', { class: 'small ' + (st.last_status === 'error' ? 'error' : 'muted') }, st.last_message) : null,
+      st.last_message ? el('p', { class: 'small prewrap ' + (st.last_status === 'error' ? 'error' : 'muted') }, st.last_message) : null,
       el('div', { class: 'row gap' }, el('button', { class: 'small', onclick: (ev) => runJob(j.id, ev.target) }, 'Esegui ora'))));
   }
 
   const info = $('#repo-info');
-  const s = S.storage;
-  info.replaceChildren(
-    el('span', {}, 'Destinazione'), el('span', { class: 'mono' }, s.host ? `${s.user}@${s.host}:${s.path}` : 'non configurata'),
-    el('span', {}, 'Cifratura'), el('span', {}, s.initialized ? 'AES-256 + Poly1305 (restic), chiave derivata con scrypt' : '–'),
-    el('span', {}, 'Ultima verifica'), el('span', {}, fmtDate(S.state.last_check) + (S.state.last_check_status === 'error' ? ' (FALLITA)' : '')),
-    el('span', {}, 'Ultima pulizia'), el('span', {}, fmtDate(S.state.last_prune)));
+  info.replaceChildren(...S.destinations.flatMap((d) => {
+    const ds = (S.state.dests || {})[d.id] || {};
+    return [el('span', {}, d.name), el('div', {},
+      el('div', { class: 'mono' }, `${d.user}@${d.host}:${d.path}`),
+      el('div', { class: 'muted small' }, d.initialized
+        ? `verifica: ${fmtDate(ds.last_check)}${ds.last_check_status === 'error' ? ' (FALLITA)' : ''} · pulizia: ${fmtDate(ds.last_prune)}`
+        : 'da completare'))];
+  }));
+  if (!S.destinations.length) info.append(el('span', {}, 'Nessuna destinazione'));
 }
 
 async function runJob(id, btn) {
@@ -178,7 +191,7 @@ function renderJobsList() {
   box.replaceChildren();
   for (const j of S.jobs || []) {
     box.append(el('div', { class: 'card row space' },
-      el('div', {}, el('b', {}, j.name), el('div', { class: 'muted small' }, `${j.paths.length} cartelle · ${describeSchedule(j.schedule)}${j.enabled ? '' : ' · disattivato'}`)),
+      el('div', {}, el('b', {}, j.name), el('div', { class: 'muted small' }, `${j.paths.length} cartelle · ${describeSchedule(j.schedule)} · ${destNames(j.destinations)}${j.enabled ? '' : ' · disattivato'}`)),
       el('div', { class: 'row gap' },
         el('button', { class: 'secondary small', onclick: () => editJob(j) }, 'Modifica'),
         el('button', { class: 'danger small', onclick: () => deleteJob(j) }, 'Elimina'))));
@@ -220,6 +233,12 @@ function editJob(j) {
   f.enabled.checked = j.enabled;
   jobPaths = [...(j.paths || [])];
   renderPaths();
+  const chosen = j.destinations || S.destinations.slice(0, 1).map((d) => d.id);
+  $('#job-dests').replaceChildren(...S.destinations.map((d) => {
+    const cb = el('input', { type: 'checkbox', name: 'dest', value: d.id });
+    cb.checked = chosen.includes(d.id);
+    return el('label', { class: 'check' }, cb, d.name + (d.initialized ? '' : ' (da completare)'));
+  }));
   f.excludes.value = (j.excludes || []).join('\n');
   f.exclude_caches.checked = !!j.exclude_caches;
   f.exclude_larger_than.value = j.exclude_larger_than || '';
@@ -248,6 +267,7 @@ $('#job-form').addEventListener('submit', async (ev) => {
   const mode = f.mode.value;
   const job = {
     id: f.id.value, name: f.name.value.trim(), enabled: f.enabled.checked, paths: jobPaths,
+    destinations: $$('[name=dest]', f).filter((c) => c.checked).map((c) => c.value),
     excludes: f.excludes.value.split('\n').map((s) => s.trim()).filter(Boolean),
     exclude_caches: f.exclude_caches.checked, exclude_larger_than: f.exclude_larger_than.value.trim().toUpperCase(),
     schedule: {
@@ -270,7 +290,7 @@ $('#job-form').addEventListener('submit', async (ev) => {
 });
 
 async function deleteJob(j) {
-  if (!window.confirm(`Eliminare il lavoro "${j.name}"? I backup già fatti restano nel repository.`)) return;
+  if (!window.confirm(`Eliminare il lavoro "${j.name}"? I backup già fatti restano nelle destinazioni.`)) return;
   try { await api('DELETE', `/api/jobs/${j.id}`); await refresh(); } catch (e) { toast(e.message, true); }
 }
 
@@ -304,68 +324,87 @@ function pickFolder(start) {
   });
 }
 
-// ---------- destinazione ----------
-let storageFilled = false;
+// ---------- destinazioni ----------
+let stID = null; // destinazione mostrata, '' se nuova
+let probed = '';
+const stCur = () => S.destinations.find((d) => d.id === stID);
 function renderStorage(force) {
-  const s = S.storage;
+  if (stID === null || (stID && !stCur())) { stID = S.destinations.length ? S.destinations[0].id : ''; force = true; }
+  const s = stCur() || {};
   const f = $('#storage-form');
-  if (!storageFilled || force) {
+  const list = stID ? S.destinations : [...S.destinations, { id: '', name: 'Nuova destinazione' }];
+  if (document.activeElement !== $('#st-dest')) fillDests($('#st-dest'), list, stID);
+  $('#st-add').disabled = !stID || S.destinations.length >= S.max_destinations;
+  if (force) {
+    probed = '';
+    f.name.value = s.name || '';
     f.host.value = s.host || '';
-    f.port.value = s.port || 23;
+    f.port.value = s.port || 22;
     f.user.value = s.user || '';
     f.path.value = s.path || ('rondobackup/' + (S.hostname || 'pc').toLowerCase());
     f.compression.value = s.compression || 'auto';
     f.limit_upload_kib.value = s.limit_upload_kib || 0;
-    storageFilled = true;
   }
-  if (s.host_key_fingerprint) { $('#st-fp').textContent = 'Confermata: ' + s.host_key_fingerprint; $('#st-confirm').classList.add('hidden'); }
+  if (!probed) $('#st-fp').textContent = s.host_key_fingerprint ? 'Confermata: ' + s.host_key_fingerprint : '';
+  $('#st-confirm').classList.toggle('hidden', !probed);
   $('#st-pub').textContent = S.public_key || '(verrà generata al primo utilizzo)';
   $('#st-repo-ok').classList.toggle('hidden', !s.initialized);
+  for (const b of ['remove', 'probe', 'install', 'test', 'create', 'connect']) $('#st-' + b).disabled = !stID;
 }
+function showDest(id) { stID = id; $('#st-error').textContent = ''; $('#st-dest').blur(); renderStorage(true); }
+$('#st-dest').addEventListener('change', (ev) => showDest(ev.target.value));
+$('#st-add').addEventListener('click', () => { showDest(''); $('#storage-form').name.focus(); });
+$('#st-remove').addEventListener('click', async () => {
+  if (!window.confirm(`Togliere la destinazione "${stCur().name}" da questo PC? I backup sul server restano, ma per rileggerli servirà il suo kit di recupero.`)) return;
+  try { await api('DELETE', '/api/storage/' + stID); stID = null; await refresh(); } catch (e) { $('#st-error').textContent = e.message; }
+});
 
 $('#storage-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const f = ev.target;
   try {
-    await api('POST', '/api/storage', { host: f.host.value, port: +f.port.value, user: f.user.value, path: f.path.value,
+    const r = await api('POST', '/api/storage', { id: stID, name: f.name.value, host: f.host.value, port: +f.port.value, user: f.user.value, path: f.path.value,
       compression: f.compression.value, limit_upload_kib: +f.limit_upload_kib.value || 0 });
+    stID = r.id;
     toast('Destinazione salvata');
     $('#st-error').textContent = '';
     await refresh();
   } catch (e) { $('#st-error').textContent = e.message; }
 });
 
-let probed = '';
 $('#st-probe').addEventListener('click', busy($('#st-probe'), async () => {
-  const r = await api('POST', '/api/storage/probe');
+  const id = stID;
+  const r = await api('POST', `/api/storage/${id}/probe`);
+  if (id !== stID) return;
   probed = r.fingerprint;
   $('#st-fp').textContent = probed;
   $('#st-confirm').classList.remove('hidden');
 }));
 $('#st-confirm').addEventListener('click', busy($('#st-confirm'), async () => {
-  await api('POST', '/api/storage/confirm', { fingerprint: probed });
+  await api('POST', `/api/storage/${stID}/confirm`, { fingerprint: probed });
+  probed = '';
   toast('Impronta del server confermata');
   await refresh();
 }));
 $('#st-install').addEventListener('click', busy($('#st-install'), async () => {
   const pw = $('#st-pw').value;
-  if (!pw) throw new Error('Inserisci la password dello Storage Box');
-  await api('POST', '/api/storage/install', { password: pw });
+  if (!pw) throw new Error('Inserisci la password dell\'utente sul server');
+  await api('POST', `/api/storage/${stID}/install`, { password: pw });
   $('#st-pw').value = '';
   toast('Chiave installata, accesso con chiave verificato');
   await refresh();
 }));
 $('#st-test').addEventListener('click', busy($('#st-test'), async () => {
-  await api('POST', '/api/storage/test');
+  await api('POST', `/api/storage/${stID}/test`);
   toast('Accesso con chiave riuscito');
 }));
 $('#st-create').addEventListener('click', busy($('#st-create'), async () => {
-  const r = await api('POST', '/api/repo/create');
+  const r = await api('POST', `/api/repo/${stID}/create`);
   showKit(r.kit);
   await refresh();
 }));
 $('#st-connect').addEventListener('click', busy($('#st-connect'), async () => {
-  await api('POST', '/api/repo/connect', { password: $('#st-existing').value });
+  await api('POST', `/api/repo/${stID}/connect`, { password: $('#st-existing').value });
   $('#st-existing').value = '';
   toast('Repository collegato');
   await refresh();
@@ -378,7 +417,7 @@ function showKit(text, isVault) {
   $('#kit-dialog').classList.remove('hidden');
 }
 async function downloadKit() {
-  const text = kitIsVault && !$('#kit-dialog').classList.contains('hidden') ? $('#kit-text').textContent : await api('GET', '/api/repo/kit');
+  const text = kitIsVault && !$('#kit-dialog').classList.contains('hidden') ? $('#kit-text').textContent : await api('GET', `/api/repo/${stID}/kit`);
   const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
   const a = el('a', { href: url, download: kitIsVault ? 'RondoBackup-kit-unita-cifrata.txt' : 'RondoBackup-kit-di-recupero.txt' });
   document.body.append(a);
@@ -392,16 +431,20 @@ $('#st-kit').addEventListener('click', (ev) => { ev.preventDefault(); kitIsVault
 
 // ---------- ripristino ----------
 function fillRestoreJobs() {
+  fillDests($('#rs-dest'), S.destinations.filter((d) => d.initialized));
   const sel = $('#rs-job');
   const cur = sel.value;
   sel.replaceChildren(el('option', { value: '' }, 'Tutti'), ...(S.jobs || []).map((j) => el('option', { value: j.id }, j.name)));
   sel.value = cur;
 }
 let rsSnap = null;
+let rsDest = '';
 let rsDir = '';
 let rsSelected = new Set();
 $('#rs-load').addEventListener('click', busy($('#rs-load'), async () => {
-  const snaps = await api('GET', '/api/snapshots?job=' + encodeURIComponent($('#rs-job').value));
+  rsDest = $('#rs-dest').value;
+  $('#rs-browser').classList.add('hidden');
+  const snaps = await api('GET', `/api/snapshots?dest=${encodeURIComponent(rsDest)}&job=` + encodeURIComponent($('#rs-job').value));
   const box = $('#rs-snaps');
   box.replaceChildren();
   if (!snaps.length) box.append(el('p', { class: 'muted' }, 'Nessuna versione trovata.'));
@@ -423,7 +466,7 @@ function openSnap(s) {
 }
 async function browseSnap(dir) {
   try {
-    const nodes = await api('GET', `/api/ls?snap=${rsSnap.id}&dir=${encodeURIComponent(dir)}`);
+    const nodes = await api('GET', `/api/ls?dest=${encodeURIComponent(rsDest)}&snap=${rsSnap.id}&dir=${encodeURIComponent(dir)}`);
     rsDir = dir;
     $('#rs-crumbs').textContent = dir || '/';
     const box = $('#rs-files');
@@ -441,7 +484,7 @@ $('#rs-pick-target').addEventListener('click', async () => { const p = await pic
 async function doRestore(includes) {
   const target = $('#rs-target').value.trim();
   if (!target) throw new Error('Scegli la cartella in cui ripristinare');
-  await api('POST', '/api/restore', { snapshot: rsSnap.id, target, includes });
+  await api('POST', '/api/restore', { dest: rsDest, snapshot: rsSnap.id, target, includes });
   toast('Ripristino avviato: l\'avanzamento è in Panoramica e nel Registro');
 }
 $('#rs-go').addEventListener('click', busy($('#rs-go'), async () => {
@@ -553,18 +596,20 @@ function renderVault() {
   $('#v-manage').classList.toggle('hidden', !v.configured);
   $('#v-unlock').classList.toggle('hidden', !v.configured || v.mounted || !!v.busy);
   $('#v-status').classList.toggle('hidden', !v.configured);
+  if (document.activeElement !== $('#v-create').destination) fillDests($('#v-create').destination, S.destinations);
   if (!v.configured) {
     const f = $('#v-create');
     if (!f.path.value) f.path.value = 'rondovault/' + (S.hostname || 'pc').toLowerCase();
     return;
   }
-  const state = v.busy === 'mounting' ? ['run', 'Montaggio…'] : v.busy === 'unmounting' ? ['run', `Caricamento e smontaggio… (${v.pending} file in attesa)`] : v.mounted ? ['ok', 'Sbloccata'] : ['warn', 'Bloccata'];
+  const state = v.busy === 'mounting' ? ['run', 'Montaggio…'] : v.busy === 'unmounting' ? ['run', `Caricamento e smontaggio… (${v.pending} file in attesa)`] : v.busy === 'moving' ? ['run', 'Copia sulla nuova destinazione…'] : v.mounted ? ['ok', 'Sbloccata'] : ['warn', 'Bloccata'];
   $('#v-title').textContent = `Unità ${vc.drive}:`;
   const sf = $('#v-settings-form');
-  if (!sf.dataset.filled) { sf.path.value = vc.path; sf.drive.value = vc.drive; sf.cache_max_size.value = vc.cache_max_size; sf.dataset.filled = '1'; }
+  if (!sf.dataset.filled) { fillDests(sf.destination, S.destinations, vc.destination); sf.path.value = vc.path; sf.drive.value = vc.drive; sf.cache_max_size.value = vc.cache_max_size; sf.dataset.filled = '1'; }
   $('#v-badge').textContent = state[1];
   $('#v-badge').className = 'badge ' + state[0];
   $('#v-info').replaceChildren(
+    el('span', {}, 'Destinazione'), el('span', {}, v.destination),
     el('span', {}, 'Cartella remota'), el('span', { class: 'mono' }, vc.path),
     el('span', {}, 'Cache locale massima'), el('span', {}, vc.cache_max_size),
     el('span', {}, 'Tentativi errati'), el('span', {}, String(v.fails) + (v.locked_until && !v.locked_until.startsWith('0001') && new Date(v.locked_until) > new Date() ? ` · bloccato fino alle ${new Date(v.locked_until).toLocaleTimeString('it-IT')}` : '')),
@@ -581,7 +626,7 @@ $('#v-create').addEventListener('submit', async (ev) => {
   const btn = $('button[type=submit]', f);
   btn.disabled = true;
   try {
-    const r = await api('POST', '/api/vault/create', { path: f.path.value, drive: f.drive.value, cache_max_size: f.cache_max_size.value, code: f.code.value });
+    const r = await api('POST', '/api/vault/create', { destination: f.destination.value, path: f.path.value, drive: f.drive.value, cache_max_size: f.cache_max_size.value, code: f.code.value });
     f.code.value = ''; f.code2.value = '';
     $('#v-create-error').textContent = '';
     showKit(r.kit);
@@ -612,7 +657,7 @@ $('#v-change-form').addEventListener('submit', async (ev) => {
 $('#v-settings-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const f = ev.target;
-  try { await api('POST', '/api/vault/settings', { path: f.path.value, drive: f.drive.value, cache_max_size: f.cache_max_size.value }); toast('Impostazioni dell\'unità salvate'); refresh(); } catch (e) { toast(e.message, true); }
+  try { await api('POST', '/api/vault/settings', { destination: f.destination.value, path: f.path.value, drive: f.drive.value, cache_max_size: f.cache_max_size.value, code: f.code.value, copy_files: f.copy_files.checked }); f.code.value = ''; delete f.dataset.filled; toast('Impostazioni dell\'unità salvate'); refresh(); } catch (e) { toast(e.message, true); }
 });
 $('#v-kit-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();

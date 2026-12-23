@@ -19,8 +19,17 @@ import (
 	"rondobackup/internal/secret"
 )
 
-// Storage descrive la destinazione remota (Hetzner Storage Box via SFTP).
+// MaxDestinations è il numero massimo di destinazioni.
+const MaxDestinations = 3
+
+// MainID è l'ID della destinazione che esisteva prima che fossero più d'una.
+const MainID = "main"
+
+// Storage descrive una destinazione remota raggiunta via SFTP: uno Storage
+// Box, un NAS o un altro server. Ognuna ha il suo repository, con la sua password.
 type Storage struct {
+	ID   string `json:"id"`
+	Name string `json:"name"` // come la chiama l'utente, es. "NAS di casa"
 	Host string `json:"host"` // es. u123456.your-storagebox.de
 	Port int    `json:"port"` // 23 per lo Storage Box (SSH/SFTP)
 	User string `json:"user"` // es. u123456 oppure u123456-sub1
@@ -67,13 +76,15 @@ func (r Retention) IsZero() bool {
 
 // Job è un lavoro di backup: un insieme di cartelle con una pianificazione.
 type Job struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Enabled   bool      `json:"enabled"`
-	Paths     []string  `json:"paths"`
-	Excludes  []string  `json:"excludes"`
-	Schedule  Schedule  `json:"schedule"`
-	Retention Retention `json:"retention"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Enabled  bool     `json:"enabled"`
+	Paths    []string `json:"paths"`
+	Excludes []string `json:"excludes"`
+	// Destinations sono gli ID delle destinazioni in cui salvare.
+	Destinations []string  `json:"destinations"`
+	Schedule     Schedule  `json:"schedule"`
+	Retention    Retention `json:"retention"`
 	// UseVSS usa le Shadow Copy di Windows per salvare anche i file aperti
 	// (richiede che RondoBackup sia avviato come amministratore).
 	UseVSS bool `json:"use_vss"`
@@ -109,9 +120,10 @@ type Maintenance struct {
 	CheckReadDataPercent int `json:"check_read_data_percent"`
 }
 
-// Vault configura l'unità di rete cifrata sullo Storage Box.
+// Vault configura l'unità di rete cifrata, che sta su una sola destinazione.
 type Vault struct {
 	Enabled      bool   `json:"enabled"`
+	Destination  string `json:"destination"`    // ID della destinazione
 	Path         string `json:"path"`           // cartella remota, es. rondovault/pc
 	Drive        string `json:"drive"`          // lettera di unità, es. "R"
 	CacheMaxSize string `json:"cache_max_size"` // es. "10G"
@@ -122,8 +134,11 @@ type Vault struct {
 
 // Config è la configurazione completa.
 type Config struct {
-	Version     int         `json:"version"`
-	Storage     Storage     `json:"storage"`
+	Version      int       `json:"version"`
+	Destinations []Storage `json:"destinations"`
+	// OldStorage è l'unica destinazione delle versioni fino alla 0.4: migrate
+	// la sposta in Destinations.
+	OldStorage  *Storage    `json:"storage,omitempty"`
 	Jobs        []Job       `json:"jobs"`
 	SMTP        SMTP        `json:"smtp"`
 	Maintenance Maintenance `json:"maintenance"`
@@ -139,8 +154,7 @@ type Config struct {
 // Default restituisce una configurazione iniziale sensata.
 func Default() *Config {
 	return &Config{
-		Version: 1,
-		Storage: Storage{Port: 23, Compression: "auto"},
+		Version: 2,
 		SMTP:    SMTP{Port: 587, Security: "starttls", OnWarning: true},
 		Maintenance: Maintenance{
 			PruneEveryDays:       7,
@@ -160,7 +174,7 @@ var (
 	sizeRe = regexp.MustCompile(`^\d+[KMGT]?$`)
 )
 
-// ValidateStorage controlla i campi di destinazione.
+// Validate controlla i campi di una destinazione.
 func (s Storage) Validate() error {
 	if !hostRe.MatchString(s.Host) {
 		return errors.New("host non valido")
@@ -259,8 +273,8 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("configurazione danneggiata (%s): %w", path, err)
 	}
 	s.cfg = cfg
-	if plain {
-		// File in chiaro di una versione precedente: si riscrive cifrato.
+	if migrated := cfg.migrate(); plain || migrated {
+		// File in chiaro o nel formato di una versione precedente: si riscrive.
 		return s, s.saveLocked()
 	}
 	return s, nil
@@ -323,14 +337,49 @@ type JobState struct {
 	LastSnapshot string    `json:"last_snapshot"`
 	LastAdded    int64     `json:"last_added_bytes"`
 	LastDuration float64   `json:"last_duration_sec"`
+	// Dests è l'esito in ogni destinazione; i campi qui sopra li riassumono.
+	Dests map[string]*DestRun `json:"dests,omitempty"`
+}
+
+// DestRun è l'ultimo esito di un lavoro in una destinazione.
+type DestRun struct {
+	LastRun      time.Time `json:"last_run"`
+	LastSuccess  time.Time `json:"last_success"`
+	LastStatus   string    `json:"last_status"`
+	LastMessage  string    `json:"last_message"`
+	LastSnapshot string    `json:"last_snapshot"`
+	LastAdded    int64     `json:"last_added_bytes"`
+}
+
+// Clone restituisce una copia indipendente.
+func (j *JobState) Clone() *JobState {
+	c := *j
+	c.Dests = map[string]*DestRun{}
+	for k, v := range j.Dests {
+		d := *v
+		c.Dests[k] = &d
+	}
+	return &c
+}
+
+// DestState è lo stato della manutenzione di una destinazione.
+type DestState struct {
+	LastPrune       time.Time `json:"last_prune"`
+	LastCheck       time.Time `json:"last_check"`
+	LastCheckStatus string    `json:"last_check_status"`
+	// RetryAfter rimanda la manutenzione automatica se la destinazione non
+	// risponde o la pulizia non riesce.
+	RetryAfter time.Time `json:"retry_after,omitzero"`
 }
 
 // State raccoglie lo stato di lavori e manutenzione.
 type State struct {
-	Jobs            map[string]*JobState `json:"jobs"`
-	LastPrune       time.Time            `json:"last_prune"`
-	LastCheck       time.Time            `json:"last_check"`
-	LastCheckStatus string               `json:"last_check_status"`
+	Jobs  map[string]*JobState  `json:"jobs"`
+	Dests map[string]*DestState `json:"dests"`
+	// Manutenzione dell'unica destinazione delle versioni fino alla 0.4.
+	OldLastPrune       time.Time `json:"last_prune,omitzero"`
+	OldLastCheck       time.Time `json:"last_check,omitzero"`
+	OldLastCheckStatus string    `json:"last_check_status,omitempty"`
 	// Tentativi di sblocco errati consecutivi e blocco temporaneo.
 	VaultFails       int       `json:"vault_fails"`
 	VaultLockedUntil time.Time `json:"vault_locked_until"`

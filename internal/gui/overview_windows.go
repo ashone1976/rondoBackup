@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tailscale/walk"
@@ -232,8 +233,10 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 			text, btn = "Montaggio dell'unità "+drive+" in corso…", ""
 		case vs.Busy == "unmounting":
 			text, btn = "Caricamento delle modifiche e chiusura dell'unità…", ""
+		case vs.Busy == "moving":
+			text, btn = "Copia dell'unità sulla nuova destinazione…", ""
 		case vs.Mounted:
-			text, btn = "Unità "+drive+" sbloccata", "Blocca"
+			text, btn = "Unità "+drive+" sbloccata, su "+vs.Destination, "Blocca"
 			if vs.Pending > 0 {
 				text += fmt.Sprintf(" · %d file in caricamento", vs.Pending)
 			}
@@ -254,11 +257,7 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 	state, run := u.a.State()
 	o.runBox.SetVisible(run != nil)
 	if run != nil {
-		title := map[string]string{"backup": "Backup", "check": "Verifica integrità", "prune": "Pulizia dello spazio", "restore": "Ripristino"}[run.Kind]
-		if run.JobName != "" {
-			title += ": " + run.JobName
-		}
-		_ = o.runTitle.SetText(fmt.Sprintf("%s (%.0f%%)", title, run.Progress.Percent))
+		_ = o.runTitle.SetText(run.Title())
 		o.runBar.SetValue(int(run.Progress.Percent * 10))
 		p := run.Progress
 		detail := "Avviato " + When(run.Started, now)
@@ -284,7 +283,7 @@ func (u *ui) refreshOverview(st app.Status, msg string) {
 		js := state.Jobs[j.ID]
 		if js != nil {
 			r.statusCode = js.LastStatus
-			r.status = StatusLabel(js.LastStatus)
+			r.status = StatusLabel(js.LastStatus) + app.FailedDests(cfg, js)
 			r.last = When(js.LastRun, now)
 			if js.LastStatus != "error" && js.LastSnapshot != "" {
 				r.added = Bytes(js.LastAdded)
@@ -373,19 +372,30 @@ func sameRows(a, b []jobRow) bool {
 }
 
 func repoText(cfg config.Config, st config.State, now time.Time) string {
-	s := cfg.Storage
-	if s.Host == "" {
-		return "Destinazione non configurata: completala nella scheda «Destinazione»."
+	if len(cfg.Destinations) == 0 {
+		return "Nessuna destinazione: aggiungi la prima nella pagina «Destinazioni»."
 	}
-	dest := fmt.Sprintf("%s@%s:%s", s.User, s.Host, s.Path)
-	check := When(st.LastCheck, now)
-	switch st.LastCheckStatus {
-	case "ok":
-		check += " (riuscita)"
-	case "error":
-		check += " (FALLITA)"
+	var lines []string
+	for _, d := range cfg.Destinations {
+		lines = append(lines, fmt.Sprintf("%s · %s@%s:%s", d.Name, d.User, d.Host, d.Path))
+		if !d.Initialized {
+			lines = append(lines, "     da completare nella pagina «Destinazioni»")
+			continue
+		}
+		ds := st.Dests[d.ID]
+		if ds == nil {
+			ds = &config.DestState{}
+		}
+		check := When(ds.LastCheck, now)
+		switch ds.LastCheckStatus {
+		case "ok":
+			check += " (riuscita)"
+		case "error":
+			check += " (FALLITA)"
+		}
+		lines = append(lines, "     verifica integrità: "+check+" · pulizia: "+When(ds.LastPrune, now))
 	}
-	return fmt.Sprintf("Destinazione: %s\nUltima verifica dell'integrità: %s\nUltima pulizia dello spazio: %s", dest, check, When(st.LastPrune, now))
+	return strings.Join(lines, "\r\n")
 }
 
 func (u *ui) refreshButtons() {
@@ -425,7 +435,7 @@ func (u *ui) maintenance(kind string) {
 		u.errorBox(app.ErrBusy)
 		return
 	}
-	if kind == "prune" && walk.MsgBox(u.mw, platform.AppName, "La pulizia elimina dal server i dati delle versioni che non vanno più conservate. Può richiedere diversi minuti.\n\nProcedere?", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != walk.DlgCmdYes {
+	if kind == "prune" && walk.MsgBox(u.mw, platform.AppName, "La pulizia elimina dal server i dati delle versioni che non vanno più conservate, in tutte le destinazioni. Può richiedere diversi minuti.\n\nProcedere?", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != walk.DlgCmdYes {
 		return
 	}
 	go func() { _ = u.a.Maintenance(kind) }()

@@ -318,7 +318,7 @@ func (u *ui) settingsWidgets() []Widget {
 			formRow("Libera spazio ogni", NumberEdit{AssignTo: &prune, Value: float64(cfg.Maintenance.PruneEveryDays), MinValue: 0, MaxValue: 365, Decimals: 0, MaxSize: Size{Width: 70}}, Label{Text: "giorni"}, HSpacer{}),
 			formRow("Verifica integrità ogni", NumberEdit{AssignTo: &check, Value: float64(cfg.Maintenance.CheckEveryDays), MinValue: 0, MaxValue: 365, Decimals: 0, MaxSize: Size{Width: 70}}, Label{Text: "giorni, rileggendo il"},
 				NumberEdit{AssignTo: &pct, Value: float64(cfg.Maintenance.CheckReadDataPercent), MinValue: 0, MaxValue: 100, Decimals: 0, MaxSize: Size{Width: 60}}, Label{Text: "% dei dati"}, HSpacer{}),
-			u.note("0 giorni disattiva l'operazione automatica."),
+			u.note("Vale per tutte le destinazioni. 0 giorni disattiva l'operazione automatica."),
 		),
 		buttonRow(saveW),
 		fb,

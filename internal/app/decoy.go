@@ -82,16 +82,17 @@ func newDecoy(hostname string, onChange func()) *decoy {
 
 	c := *config.Default()
 	// Un NAS in una rete di casa: un indirizzo che non porta a nessun server vero.
-	c.Storage = config.Storage{Host: "192.168.1.50", Port: 22, User: "backup", Path: "backup/pc",
-		Initialized: true, HostKeyFingerprint: d.hostKey, Compression: "auto"}
+	c.Destinations = []config.Storage{{ID: config.MainID, Name: "NAS", Host: "192.168.1.50", Port: 22, User: "backup", Path: "backup/pc",
+		Initialized: true, HostKeyFingerprint: d.hostKey, Compression: "auto"}}
+	dests := []string{config.MainID}
 	keep := config.Retention{KeepDaily: 7, KeepWeekly: 4, KeepMonthly: 6}
 	c.Jobs = []config.Job{
-		{ID: "3f0c9a51d27e", Name: "Documenti", Enabled: true, Paths: []string{docs}, Excludes: []string{"*.tmp"}, ExcludeCaches: true,
+		{ID: "3f0c9a51d27e", Name: "Documenti", Enabled: true, Destinations: dests, Paths: []string{docs}, Excludes: []string{"*.tmp"}, ExcludeCaches: true,
 			Schedule: config.Schedule{Mode: "daily", Times: []string{"12:30"}, CatchUp: true}, Retention: keep},
-		{ID: "b84e6612c0fa", Name: "Desktop", Enabled: true, Paths: []string{desk}, ExcludeCaches: true,
+		{ID: "b84e6612c0fa", Name: "Desktop", Enabled: true, Destinations: dests, Paths: []string{desk}, ExcludeCaches: true,
 			Schedule: config.Schedule{Mode: "weekly", Times: []string{"18:00"}, Weekdays: []int{0}, CatchUp: true}, Retention: keep},
 	}
-	c.Vault = config.Vault{Enabled: true, Path: "unita/pc", Drive: "R", CacheMaxSize: "10G"}
+	c.Vault = config.Vault{Enabled: true, Destination: config.MainID, Path: "unita/pc", Drive: "R", CacheMaxSize: "10G"}
 	d.cfg = c
 	start := now.AddDate(0, 0, -170)
 	d.since = map[string]time.Time{c.Jobs[0].ID: start, c.Jobs[1].ID: start}
@@ -159,9 +160,13 @@ func (d *decoy) fakeMount() {
 
 func (d *decoy) pause() { time.Sleep(5 * d.step) }
 
-func (d *decoy) unreachable() error {
+func (d *decoy) unreachable(id string) error {
+	c := d.config()
+	s := c.Dest(id)
+	if s == nil {
+		return errors.New("destinazione inesistente")
+	}
 	time.Sleep(30 * d.step)
-	s := d.config().Storage
 	return fmt.Errorf("dial tcp %s:%d: i/o timeout", s.Host, s.Port)
 }
 
@@ -179,6 +184,7 @@ func (d *decoy) logf(format string, v ...any) {
 // ---- configurazione ----
 
 func cloneConfig(c config.Config) config.Config {
+	c.Destinations = append([]config.Storage(nil), c.Destinations...)
 	c.Jobs = append([]config.Job(nil), c.Jobs...)
 	c.SMTP.To = append([]string(nil), c.SMTP.To...)
 	return c
@@ -243,13 +249,24 @@ func (d *decoy) advance(now time.Time) {
 			d.since[j.ID] = n
 			h := hash(j.ID, n.Unix())
 			r := decoyRun{job: j.ID, t: n.Add(time.Duration(h[0]%28) * time.Second), dur: time.Duration(6+h[1]%14) * time.Second}
-			if !d.known(j) {
+			if !d.works(j) {
 				r.fail = decoyRunFail
 			}
 			d.runs = append(d.runs, r)
 		}
 	}
 	sort.SliceStable(d.runs, func(i, k int) bool { return d.runs[i].t.Before(d.runs[k].t) })
+}
+
+// works dice se un backup del lavoro riesce: solo con cartelle e
+// destinazioni inventate dall'inizio.
+func (d *decoy) works(j config.Job) bool {
+	for _, id := range j.Destinations {
+		if s := d.cfg.Dest(id); s == nil || !s.Initialized {
+			return false
+		}
+	}
+	return d.known(j)
 }
 
 // known dice se per le cartelle del lavoro esistono file inventati.
@@ -270,7 +287,9 @@ func (d *decoy) state() (config.State, *Run) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.advance(time.Now())
-	st := config.State{Jobs: map[string]*config.JobState{}, LastPrune: d.lastPrune, LastCheck: d.lastCheck, LastCheckStatus: "ok"}
+	st := config.State{Jobs: map[string]*config.JobState{}, Dests: map[string]*config.DestState{
+		config.MainID: {LastPrune: d.lastPrune, LastCheck: d.lastCheck, LastCheckStatus: "ok"},
+	}}
 	for _, r := range d.runs {
 		js := st.Jobs[r.job]
 		if js == nil {
@@ -319,7 +338,7 @@ func (d *decoy) cancel() {
 func (d *decoy) overallStatus() (Status, string) {
 	st, run := d.state()
 	if run != nil {
-		return StatusRunning, fmt.Sprintf("%s: %s (%.0f%%)", kindLabel(run.Kind), run.JobName, run.Progress.Percent)
+		return StatusRunning, run.Title()
 	}
 	for _, j := range d.config().Jobs {
 		if js := st.Jobs[j.ID]; j.Enabled && js != nil && js.LastStatus == "error" {
@@ -338,7 +357,7 @@ func (d *decoy) simulate(kind, id, name string, files []decoyFile, steps int) er
 		d.mu.Unlock()
 		return ErrBusy
 	}
-	d.current = &Run{JobID: id, JobName: name, Kind: kind, Started: time.Now(), cancel: cancel}
+	d.current = &Run{JobID: id, JobName: name, Dest: d.cfg.DestName(config.MainID), Kind: kind, Started: time.Now(), cancel: cancel}
 	d.mu.Unlock()
 	d.onChange()
 	defer func() {
@@ -380,7 +399,7 @@ func (d *decoy) runJob(id string) error {
 	if j := d.job(id); j != nil {
 		job = *j
 	}
-	known := d.known(job)
+	known := d.works(job)
 	d.mu.Unlock()
 	if job.ID == "" {
 		return errors.New("lavoro inesistente")
@@ -484,10 +503,13 @@ func (d *decoy) kept(now time.Time) []decoyRun {
 	return out
 }
 
-func (d *decoy) snapshots(jobID string) []engine.Snapshot {
+func (d *decoy) snapshots(destID, jobID string) ([]engine.Snapshot, error) {
 	d.pause()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if s := d.cfg.Dest(destID); s == nil || !s.Initialized {
+		return nil, errNoDest
+	}
 	var out []engine.Snapshot
 	for _, r := range d.kept(time.Now()) {
 		j := d.job(r.job)
@@ -503,7 +525,7 @@ func (d *decoy) snapshots(jobID string) []engine.Snapshot {
 		}
 		out = append(out, s)
 	}
-	return out
+	return out, nil
 }
 
 func (d *decoy) snapshotFiles(id string) ([]decoyFile, error) {
@@ -631,7 +653,7 @@ func (d *decoy) vaultStatus() VaultStatus {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	v := d.cfg.Vault
-	st := VaultStatus{Configured: v.Enabled, Drive: v.Drive, Path: v.Path, Error: d.vaultErr, Rclone: platform.FindRclone()}
+	st := VaultStatus{Configured: v.Enabled, Drive: v.Drive, Path: v.Path, Destination: d.cfg.DestName(v.Destination), Error: d.vaultErr, Rclone: platform.FindRclone()}
 	if d.vaultBusy {
 		st.Busy = "mounting"
 	}
@@ -653,11 +675,19 @@ func (d *decoy) checkCode(code string) error {
 	return nil
 }
 
-func (d *decoy) vaultSettings(p, drive, cacheSize string) error {
-	return d.updateConfig(func(c *config.Config) error {
-		c.Vault.Path, c.Vault.Drive, c.Vault.CacheMaxSize = p, drive, cacheSize
-		return nil
-	})
+func (d *decoy) vaultSettings(v config.Vault, code string) error {
+	if err := d.checkCode(code); err != nil {
+		return err
+	}
+	c := d.config()
+	if s := c.Dest(v.Destination); s == nil || !s.Initialized {
+		return d.unreachable(v.Destination)
+	}
+	if err := d.updateConfig(func(c *config.Config) error { setVault(c, v); return nil }); err != nil {
+		return err
+	}
+	d.fakeMount()
+	return nil
 }
 
 func (d *decoy) kit() (string, error) {
@@ -672,12 +702,12 @@ func (d *decoy) kit() (string, error) {
 	return vaultKitText(d.config(), d.hostname, sec), nil
 }
 
-func (d *decoy) vaultCreate(p, drive, cacheSize, code string) (string, error) {
+func (d *decoy) vaultCreate(v config.Vault, code string) (string, error) {
 	if err := vault.CheckCode(code); err != nil {
 		return "", err
 	}
 	d.pause()
-	if err := d.vaultSettings(p, drive, cacheSize); err != nil {
+	if err := d.updateConfig(func(c *config.Config) error { setVault(c, v); return nil }); err != nil {
 		return "", err
 	}
 	d.mu.Lock()
@@ -718,35 +748,40 @@ func (d *decoy) vaultForget(code string) error {
 
 // ---- destinazione ed email: da qui non parte nessuna connessione ----
 
-func (d *decoy) saveStorage(in config.Storage) error {
-	in, err := cleanStorage(in)
-	if err != nil {
+func (d *decoy) saveDestination(in config.Storage) (string, error) {
+	var id string
+	err := d.updateConfig(func(c *config.Config) (err error) {
+		id, _, err = c.PutDestination(in)
 		return err
-	}
-	return d.updateConfig(func(c *config.Config) error {
-		in.Initialized, in.HostKeyFingerprint = c.Storage.Initialized, c.Storage.HostKeyFingerprint
-		if o := c.Storage; o.Host != in.Host || o.Port != in.Port || o.User != in.User || o.Path != in.Path {
-			in.Initialized, in.HostKeyFingerprint = false, ""
-		}
-		c.Storage = in
-		return nil
 	})
+	return id, err
 }
 
-func (d *decoy) probeHostKey() (string, error) {
-	if d.config().Storage.HostKeyFingerprint != d.hostKey {
-		return "", d.unreachable()
+func (d *decoy) probeHostKey(id string) (string, error) {
+	c := d.config()
+	if s := c.Dest(id); s == nil || s.HostKeyFingerprint != d.hostKey {
+		return "", d.unreachable(id)
 	}
 	d.pause()
 	return d.hostKey, nil
 }
 
-func (d *decoy) testKey() error {
-	if !d.config().Storage.Initialized {
-		return d.unreachable()
+func (d *decoy) testKey(id string) error {
+	c := d.config()
+	if s := c.Dest(id); s == nil || !s.Initialized {
+		return d.unreachable(id)
 	}
 	d.pause()
 	return nil
+}
+
+func (d *decoy) recoveryKit(id string) (string, error) {
+	c := d.config()
+	s := c.Dest(id)
+	if s == nil || !s.Initialized {
+		return "", errors.New("prima crea o collega il repository di questa destinazione")
+	}
+	return kitText(*s, d.hostname, d.repoPassword), nil
 }
 
 func (d *decoy) sendMail() error {

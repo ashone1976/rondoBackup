@@ -4,8 +4,10 @@ package gui
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/tailscale/walk"
@@ -137,6 +139,7 @@ func (u *ui) jobsWidgets() []Widget {
 				r.statusCode = js.LastStatus
 			}
 			r.status = fmt.Sprintf("%d cartell%s", len(j.Paths), map[bool]string{true: "a", false: "e"}[len(j.Paths) == 1])
+			r.added = strings.Join(cfg.DestNames(j.Destinations), ", ")
 			r.last = scheduleText(j.Schedule)
 			if !j.Enabled {
 				r.next = "disattivato"
@@ -176,7 +179,7 @@ func (u *ui) jobsWidgets() []Widget {
 		if j == nil {
 			return
 		}
-		if walk.MsgBox(u.mw, platform.AppName, "Eliminare il lavoro «"+j.Name+"»?\n\nLe versioni già salvate restano nel repository e si possono ancora ripristinare.", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != win.IDYES {
+		if walk.MsgBox(u.mw, platform.AppName, "Eliminare il lavoro «"+j.Name+"»?\n\nLe versioni già salvate restano nelle destinazioni e si possono ancora ripristinare.", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != win.IDYES {
 			return
 		}
 		err := u.a.UpdateConfig(func(c *config.Config) error {
@@ -199,15 +202,16 @@ func (u *ui) jobsWidgets() []Widget {
 	w := u.pageTitle("Lavori di backup")
 	return append(w,
 		u.card("", nil, true, 100,
-			u.note("Ogni lavoro salva alcune cartelle con la sua pianificazione e decide quante versioni tenere."),
+			u.note("Ogni lavoro salva alcune cartelle con la sua pianificazione, nelle destinazioni che scegli tu."),
 			Label{AssignTo: &p.empty, Visible: false, Text: "Non c'è ancora nessun lavoro: crea il primo con «Nuovo lavoro»."},
 			TableView{
 				AssignTo: &p.tv, Model: p.model, AlternatingRowBG: true, StretchFactor: 100, MinSize: Size{Height: 180},
 				Columns: append(badgeColumn(u.th.ident), []TableViewColumn{
-					{Title: "Lavoro", Width: 220},
-					{Title: "Cartelle", Width: 90},
-					{Title: "Pianificazione", Width: 220},
-					{Title: "Stato", Width: 100},
+					{Title: "Lavoro", Width: 150},
+					{Title: "Cartelle", Width: 75},
+					{Title: "Pianificazione", Width: 165},
+					{Title: "Stato", Width: 70},
+					{Title: "Dove salva", Width: 150},
 				}...),
 				StyleCell: func(s *walk.CellStyle) {
 					if p.model.badge && s.Col() == 0 && s.Row() < len(p.model.rows) {
@@ -262,6 +266,12 @@ func (u *ui) editJob(orig *config.Job) {
 		Schedule:  config.Schedule{Mode: "daily", Times: []string{"12:30"}, CatchUp: true},
 		Retention: config.Retention{KeepDaily: 7, KeepWeekly: 4, KeepMonthly: 12, KeepYearly: 3},
 	}
+	cfg := u.a.Config()
+	if len(cfg.Destinations) == 0 {
+		u.errorBox(errors.New("aggiungi prima una destinazione, nella pagina «Destinazioni»"))
+		return
+	}
+	j.Destinations = []string{cfg.Destinations[0].ID}
 	title := "Nuovo lavoro"
 	if orig != nil {
 		j = *orig
@@ -331,6 +341,17 @@ func (u *ui) editJob(orig *config.Job) {
 	}
 	keepW = append(keepW, HSpacer{})
 
+	// Dove salvare: una casella per destinazione.
+	destCB := make([]*walk.CheckBox, len(cfg.Destinations))
+	var destBoxes []Widget
+	for i, d := range cfg.Destinations {
+		text := d.Name
+		if !d.Initialized {
+			text += " (da completare in «Destinazioni»)"
+		}
+		destBoxes = append(destBoxes, left(CheckBox{AssignTo: &destCB[i], Text: text, Checked: slices.Contains(j.Destinations, d.ID)}))
+	}
+
 	section := func(t string) Widget {
 		return Label{Text: t, Font: Font{Family: fontBody, PointSize: 12, Bold: true}, TextColor: rondoNotte}
 	}
@@ -373,20 +394,13 @@ func (u *ui) editJob(orig *config.Job) {
 			KeepMonthly: int(keep[3].Value()), KeepYearly: int(keep[4].Value()),
 		}
 		nj.UseVSS = vss.Checked()
-		if err := nj.Validate(); err != nil {
-			_ = errLbl.SetText(err.Error())
-			return
-		}
-		err := u.a.UpdateConfig(func(c *config.Config) error {
-			for i := range c.Jobs {
-				if c.Jobs[i].ID == nj.ID {
-					c.Jobs[i] = nj
-					return nil
-				}
+		nj.Destinations = nil
+		for i, cb := range destCB {
+			if cb.Checked() {
+				nj.Destinations = append(nj.Destinations, cfg.Destinations[i].ID)
 			}
-			c.Jobs = append(c.Jobs, nj)
-			return nil
-		})
+		}
+		err := u.a.UpdateConfig(func(c *config.Config) error { return c.PutJob(nj) })
 		if err != nil {
 			_ = errLbl.SetText(err.Error())
 			return
@@ -428,6 +442,10 @@ func (u *ui) editJob(orig *config.Job) {
 						}},
 						HSpacer{},
 					}},
+
+					section("Dove salvare"),
+					Composite{Layout: VBox{MarginsZero: true, Spacing: 4}, Children: destBoxes},
+					Label{Text: wrap("Ogni destinazione tiene una copia completa e indipendente: se una non risponde, il backup va avanti sulle altre.", 90), TextColor: rondoTesto},
 
 					section("Esclusioni"),
 					Label{Text: wrap("Uno schema per riga, per esempio *.tmp, node_modules o C:\\Users\\*\\AppData\\Local\\Temp", 90), TextColor: rondoTesto},

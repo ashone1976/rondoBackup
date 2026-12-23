@@ -16,19 +16,24 @@ type info struct{ title, body string }
 // conta, cosa fare.
 var infos = map[string]info{
 	"Lavori di backup": {"I lavori di backup", "Un lavoro è un elenco di cartelle da salvare, con il suo orario.\n\n" +
-		"Ogni volta che parte, RondoBackup cifra i file su questo PC e invia allo Storage Box solo le parti nuove o cambiate: il primo backup è lungo, i successivi sono rapidi.\n\n" +
+		"Ogni volta che parte, RondoBackup cifra i file su questo PC e invia alle destinazioni che hai scelto solo le parti nuove o cambiate: il primo backup è lungo, i successivi sono rapidi.\n\n" +
 		"Ogni esecuzione crea una versione: puoi tornare a com'erano i file in quel momento.\n\n" +
 		"I tondi colorati: bianco riuscito, giallo riuscito ma con file non letti (di solito file aperti), corallo errore, lilla mai eseguito."},
 	"Ripristino": {"Ripristinare i file", "Scegli una versione (la data del backup), spunta i file o le cartelle che ti servono e una cartella di destinazione.\n\n" +
+		"Con «Da» decidi da quale destinazione riprenderli: se una non risponde, usa un'altra.\n\n" +
 		"Consiglio: ripristina in una cartella nuova, non sopra i file originali, e confronta con calma.\n\n" +
 		"Fai una prova di ripristino ogni tanto: un backup che non hai mai provato a riaprire non è ancora un backup sicuro."},
-	"Unità cifrata": {"L'unità cifrata", "È un disco (per esempio R:) che vedi in Esplora risorse, ma i file stanno sullo Storage Box.\n\n" +
-		"Tutto viene cifrato sul PC prima di partire, anche i nomi dei file: Hetzner vede solo dati illeggibili.\n\n" +
+	"Unità cifrata": {"L'unità cifrata", "È un disco (per esempio R:) che vedi in Esplora risorse, ma i file stanno su una delle tue destinazioni, quella che scegli tu.\n\n" +
+		"Tutto viene cifrato sul PC prima di partire, anche i nomi dei file: il server vede solo dati illeggibili.\n\n" +
 		"Si apre con il tuo codice all'avvio. Se chiudi RondoBackup o blocchi l'unità, prima vengono caricate le ultime modifiche.\n\n" +
 		"Importante: conserva il kit di recupero dell'unità. Se dimentichi il codice, solo il kit permette di riaprire i file."},
-	"Destinazione": {"La destinazione", "È lo Storage Box di Hetzner dove finiscono i backup, raggiunto con una connessione SSH.\n\n" +
-		"Si configura una volta sola, nei quattro passi della pagina: dati di accesso, verifica del server, chiave del PC, repository.\n\n" +
-		"Il repository è cifrato con una password casuale che resta su questo PC, protetta da Windows. Il kit di recupero contiene quella password: stampalo e conservalo lontano dal PC."},
+	"Destinazioni": {"Le destinazioni", "Sono i posti dove finiscono i backup, fino a tre: uno Storage Box, un NAS in casa o remoto, un altro server. Si raggiungono con una connessione SSH.\n\n" +
+		"Ognuna si configura una volta sola, nei quattro passi della pagina, ed è indipendente: se una si rompe o non risponde, le altre continuano.\n\n" +
+		"Ognuna ha il suo repository, con una password casuale che resta su questo PC, e il suo kit di recupero. Stampali tutti e conservali lontano dal PC.\n\n" +
+		"Consiglio: una copia fuori casa e una vicina, per ripristinare in fretta."},
+	"Dove sta l'unità": {"Spostare l'unità", "Puoi tenere l'unità cifrata su una qualsiasi delle destinazioni, e cambiare idea quando vuoi.\n\n" +
+		"Con «copia lì anche i file» RondoBackup copia tutto prima di cambiare. Se la copia si interrompe l'unità resta dov'era; la volta dopo riprende da lì.\n\n" +
+		"I file nella vecchia posizione non vengono cancellati. Se un giorno riporti lì l'unità, ricompaiono anche quelli che nel frattempo avevi eliminato."},
 	"Notifiche email": {"Le notifiche email", "RondoBackup ti scrive quando un backup non riesce, così te ne accorgi anche se non guardi il PC.\n\n" +
 		"Servono i dati del server di posta (SMTP) del tuo fornitore. Con Outlook o Gmail di solito serve una password per le app, non quella normale.\n\n" +
 		"Dopo aver salvato, usa «Invia email di prova»."},
@@ -37,15 +42,15 @@ var infos = map[string]info{
 		"Manutenzione: ogni tanto RondoBackup libera lo spazio delle versioni scadute e verifica che i dati sul server siano integri."},
 	"Registro": {"Il registro", "È il diario di RondoBackup: ogni backup, errore e operazione con data e ora.\n\n" +
 		"Se qualcosa non va, è il primo posto dove guardare, e la cosa da allegare se chiedi aiuto."},
-	"Repository": {"Il repository", "È l'archivio cifrato sullo Storage Box che contiene tutte le versioni dei tuoi backup.\n\n" +
+	"Repository": {"Il repository", "È l'archivio cifrato che contiene le versioni dei tuoi backup. Ce n'è uno in ogni destinazione.\n\n" +
 		"«Verifica integrità» rilegge i dati e controlla che non siano danneggiati.\n\n" +
 		"«Libera spazio» cancella le versioni più vecchie di quanto deciso in ogni lavoro (Versioni da conservare)."},
-	"2. Identità del server": {"L'impronta del server", "L'impronta è come la carta d'identità dello Storage Box.\n\n" +
+	"2. Identità del server": {"L'impronta del server", "L'impronta è come la carta d'identità del server.\n\n" +
 		"Confermandola una volta, RondoBackup si rifiuterà di inviare dati a un server diverso che finge di essere il tuo (attacco «man in the middle»).\n\n" +
-		"Le impronte corrette sono pubblicate da Hetzner nella documentazione dello Storage Box."},
-	"3. Chiave SSH del PC": {"La chiave SSH", "Il PC si collega allo Storage Box con una chiave sua invece che con la password.\n\n" +
-		"La password la scrivi una volta sola per installare la chiave e non viene salvata. Se la chiave venisse rubata, puoi revocarla dallo Storage Box senza cambiare la password."},
-	"4. Repository cifrato": {"Il kit di recupero", "Il kit contiene la password del repository. Senza, nessuno può aprire i backup: nemmeno tu, se il PC si rompe.\n\n" +
+		"Per lo Storage Box le impronte sono pubblicate da Hetzner. Per un NAS, leggila mentre sei collegato alla sua stessa rete."},
+	"3. Chiave SSH del PC": {"La chiave SSH", "Il PC si collega ai server con una chiave sua invece che con la password.\n\n" +
+		"La password la scrivi una volta sola per installare la chiave e non viene salvata. Se la chiave venisse rubata, puoi revocarla dal server senza cambiare la password."},
+	"4. Repository cifrato": {"Il kit di recupero", "Il kit contiene la password del repository di questa destinazione. Senza, nessuno può aprire i backup: nemmeno tu, se il PC si rompe.\n\n" +
 		"Stampalo o salvalo su una chiavetta, conservalo lontano dal PC e non lasciarne copie sul disco."},
 	"Manutenzione del repository": {"La manutenzione", "«Libera spazio» toglie dal server le versioni che i lavori non devono più conservare.\n\n" +
 		"«Verifica integrità» controlla il repository; la percentuale indica quanta parte dei dati rileggere ogni volta (di più è più sicuro ma più lento).\n\n" +

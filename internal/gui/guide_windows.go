@@ -3,10 +3,13 @@
 package gui
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/tailscale/walk"
 	. "github.com/tailscale/walk/declarative"
+
+	"rondobackup/internal/config"
 )
 
 // step è un passo della guida: done dice se è già stato fatto (nil se non si
@@ -19,23 +22,23 @@ type step struct {
 }
 
 func (u *ui) guideSteps() []step {
-	cfg := func() (host, user, fp string, init bool, jobs int, smtp bool) {
-		c := u.a.Config()
-		return c.Storage.Host, c.Storage.User, c.Storage.HostKeyFingerprint, c.Storage.Initialized, len(c.Jobs), c.SMTP.Enabled
+	// any dice se almeno una destinazione è arrivata a quel punto.
+	any := func(ok func(config.Storage) bool) func() bool {
+		return func() bool { return slices.ContainsFunc(u.a.Config().Destinations, ok) }
 	}
 	return []step{
-		{title: "Collega lo Storage Box", section: "Destinazione",
-			body: "In Destinazione inserisci host, utente e cartella. Meglio un sub-account di Hetzner dedicato a questo PC.",
-			done: func() bool { h, us, _, _, _, _ := cfg(); return h != "" && us != "" }},
-		{title: "Verifica il server e installa la chiave", section: "Destinazione",
-			body: "Leggi e conferma l'impronta del server, poi installa la chiave SSH con la password dello Storage Box.",
-			done: func() bool { _, _, fp, _, _, _ := cfg(); return fp != "" }},
-		{title: "Crea il repository e conserva il kit", section: "Destinazione",
+		{title: "Aggiungi una destinazione", section: "Destinazioni",
+			body: "Uno Storage Box, un NAS o un altro server con SSH. Meglio con un utente dedicato al PC.",
+			done: any(func(d config.Storage) bool { return d.Host != "" })},
+		{title: "Verifica il server e installa la chiave", section: "Destinazioni",
+			body: "Leggi e conferma l'impronta del server, poi installa la chiave SSH con la password dell'utente.",
+			done: any(func(d config.Storage) bool { return d.HostKeyFingerprint != "" })},
+		{title: "Crea il repository e conserva il kit", section: "Destinazioni",
 			body: "Crea il repository cifrato. Stampa il kit di recupero e mettilo lontano dal PC: senza, i backup non si aprono.",
-			done: func() bool { _, _, _, in, _, _ := cfg(); return in }},
+			done: any(func(d config.Storage) bool { return d.Initialized })},
 		{title: "Crea il primo lavoro di backup", section: "Lavori di backup",
 			body: "Scegli le cartelle da salvare e quando. Per i documenti va bene ogni giorno; per il lavoro in corso, ogni ora.",
-			done: func() bool { _, _, _, _, n, _ := cfg(); return n > 0 }},
+			done: func() bool { return len(u.a.Config().Jobs) > 0 }},
 		{title: "Fai il primo backup", section: "Panoramica",
 			body: "Dalla Panoramica premi «Esegui tutti». Il primo è il più lungo: i successivi inviano solo le modifiche.",
 			done: func() bool {
@@ -47,11 +50,22 @@ func (u *ui) guideSteps() []step {
 				}
 				return false
 			}},
+		{title: "Aggiungi una seconda destinazione", section: "Destinazioni", optional: true,
+			body: "Una copia in un altro posto, per esempio sul NAS: se perdi una destinazione, resta l'altra. Poi spuntala nei lavori.",
+			done: func() bool {
+				n := 0
+				for _, d := range u.a.Config().Destinations {
+					if d.Initialized {
+						n++
+					}
+				}
+				return n > 1
+			}},
 		{title: "Attiva le notifiche email", section: "Notifiche email", optional: true,
 			body: "Così se un backup non riesce te ne accorgi subito. Poi invia l'email di prova.",
-			done: func() bool { _, _, _, _, _, m := cfg(); return m }},
+			done: func() bool { return u.a.Config().SMTP.Enabled }},
 		{title: "Crea l'unità cifrata", section: "Unità cifrata", optional: true,
-			body: "Un disco R: in Esplora risorse, con i file cifrati sullo Storage Box. Conserva anche il suo kit di recupero.",
+			body: "Un disco R: in Esplora risorse, con i file cifrati sulla destinazione che scegli. Conserva anche il suo kit di recupero.",
 			done: func() bool { return u.a.VaultStatus().Configured }},
 		{title: "Avvia RondoBackup con Windows", section: "Impostazioni",
 			body: "Senza avvio automatico i backup pianificati non partono. Come amministratore salva anche i file aperti.",
