@@ -56,6 +56,7 @@ var infos = map[string]info{
 		"«Verifica integrità» controlla il repository; la percentuale indica quanta parte dei dati rileggere ogni volta (di più è più sicuro ma più lento).\n\n" +
 		"Con 0 giorni l'operazione automatica è disattivata."},
 	"Kit di recupero dell'unità": {"Il kit dell'unità", "Contiene la chiave vera dell'unità cifrata. Serve se dimentichi il codice o se reinstalli il PC.\n\n" +
+		"Su un altro PC la ricolleghi dalla pagina «Unità cifrata», con «Ricollega un'unità esistente».\n\n" +
 		"Per vederlo serve il codice attuale. Conservalo lontano dal PC."},
 }
 

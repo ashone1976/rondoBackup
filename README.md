@@ -41,6 +41,7 @@ Sullo Storage Box deve essere attivo il **supporto SSH** (pannello Hetzner > Sto
 ### Più destinazioni
 
 - Ogni destinazione ha un repository, una password e un **kit di recupero** propri: conservali tutti.
+- Su un PC nuovo l'unità cifrata si ricollega a parte dai backup: aggiungi la sua destinazione (passi 1, 2 e 3), poi **Unità cifrata > Ricollega un'unità esistente** con cartella e due chiavi del kit dell'unità.
 - L'unità cifrata sta su una destinazione alla volta. Da **Unità cifrata > Dove sta l'unità** la sposti: l'app copia i file già cifrati passando dal PC, poi la riapre dal posto nuovo. I file nel posto vecchio restano: cancellali tu quando hai controllato che sia tutto a posto.
 - Togliere una destinazione dall'app non cancella nulla sul server.
 - Chi aggiorna da una versione con una sola destinazione la ritrova già configurata, con i suoi lavori e l'unità. Dopo l'aggiornamento le versioni precedenti non leggono più la configurazione: per tornare indietro servono i kit di recupero.
