@@ -323,6 +323,18 @@ func (a *App) VaultCreate(v config.Vault, code string) (string, error) {
 	return a.vaultCreate(v, code)
 }
 
+// VaultReconnect ricollega un'unità esistente con le chiavi del suo kit.
+func (a *App) VaultReconnect(v config.Vault, key1, key2, code string) error {
+	v, err := cleanVault(a.Config(), v)
+	if err != nil {
+		return err
+	}
+	if d := a.fake(); d != nil {
+		return d.vaultReconnect(v, key1, key2, code)
+	}
+	return a.vaultReconnect(v, key1, key2, code)
+}
+
 // VaultChangeCode cambia il codice di sblocco.
 func (a *App) VaultChangeCode(oldCode, newCode string) error {
 	if d := a.fake(); d != nil {

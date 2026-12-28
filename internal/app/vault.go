@@ -107,7 +107,7 @@ func cleanVault(cfg config.Config, v config.Vault) (config.Vault, error) {
 		return v, errors.New("cartella remota non valida")
 	}
 	if v.Path == strings.Trim(d.Path, "/") {
-		return v, errors.New("usa una cartella diversa da quella dei backup")
+		return v, fmt.Errorf("nella pagina «Destinazioni» questa cartella è indicata per i backup di «%s»: l'unità deve stare in una cartella diversa", d.Name)
 	}
 	if !driveRe.MatchString(v.Drive) {
 		return v, errors.New("lettera di unità non valida (D-Z)")
@@ -235,25 +235,81 @@ func (a *App) vaultCreate(v config.Vault, code string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if err := rc.Init(ctx, sec); err != nil {
-		return "", err
-	}
-	enc, err := sealProtect(sec, code)
+	// Con una chiave nuova i file già presenti resterebbero illeggibili.
+	total, _, err := rc.Entries(ctx, sec)
 	if err != nil {
 		return "", err
 	}
-	if err := a.store.Update(func(c *config.Config) error {
-		setVault(c, v)
-		c.Vault.Enabled = true
-		c.Vault.KeyEnc = enc
-		return nil
-	}); err != nil {
+	if total > 0 {
+		return "", errVaultFolderUsed
+	}
+	if err := rc.Init(ctx, sec); err != nil {
+		return "", err
+	}
+	if err := a.saveVault(v, sec, code); err != nil {
 		return "", err
 	}
 	a.logger.Printf("unità cifrata creata in %s", v.Path)
 	kit := a.vaultKit(sec)
 	go a.mountWith(sec)
 	return kit, nil
+}
+
+var (
+	errVaultFolderUsed = errors.New("in questa cartella ci sono già dei file: se è la tua unità usa «Ricollega un'unità esistente» con il suo kit, altrimenti scegli un'altra cartella")
+	errVaultEmpty      = errors.New("in questa cartella non c'è nessuna unità: controlla destinazione e cartella sul kit dell'unità cifrata")
+	errVaultKeys       = errors.New("le due chiavi non aprono i file di questa cartella: controlla che siano quelle del kit dell'unità cifrata, e che la cartella sia quella scritta lì")
+)
+
+// vaultReconnect ricollega un'unità che esiste già sul server, con le due
+// chiavi del suo kit di recupero, e la monta. code è il nuovo codice di
+// sblocco per questo PC. Sul server non cambia nulla.
+func (a *App) vaultReconnect(v config.Vault, key1, key2, code string) error {
+	if err := vault.CheckCode(code); err != nil {
+		return err
+	}
+	if a.vaultStatus().Configured {
+		return errors.New("l'unità cifrata è già configurata")
+	}
+	sec, err := vault.ParseSecret(key1, key2)
+	if err != nil {
+		return err
+	}
+	rc, err := a.rclone(v.Destination, v.Path)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	total, readable, err := rc.Entries(ctx, sec)
+	switch {
+	case err != nil:
+		return err
+	case total == 0:
+		return errVaultEmpty
+	case readable == 0:
+		return errVaultKeys
+	}
+	if err := a.saveVault(v, sec, code); err != nil {
+		return err
+	}
+	a.logger.Printf("unità cifrata ricollegata: %s", v.Path)
+	go a.mountWith(sec)
+	return nil
+}
+
+// saveVault salva la configurazione dell'unità, con la chiave protetta da code.
+func (a *App) saveVault(v config.Vault, sec *vault.Secret, code string) error {
+	enc, err := sealProtect(sec, code)
+	if err != nil {
+		return err
+	}
+	return a.store.Update(func(c *config.Config) error {
+		setVault(c, v)
+		c.Vault.Enabled = true
+		c.Vault.KeyEnc = enc
+		return nil
+	})
 }
 
 func sealProtect(sec *vault.Secret, code string) (string, error) {
@@ -532,9 +588,11 @@ func vaultKitText(cfg config.Config, hostname string, sec *vault.Secret) string 
 	fmt.Fprintf(&b, "Cartella:   %s\n", cfg.Vault.Path)
 	fmt.Fprintf(&b, "Chiave 1 (password):  %s\n", p1)
 	fmt.Fprintf(&b, "Chiave 2 (password2): %s\n\n", p2)
+	fmt.Fprintf(&b, "Per riaverla come disco su un altro PC: in RondoBackup aggiungi la destinazione,\n")
+	fmt.Fprintf(&b, "poi pagina «Unità cifrata», «Ricollega un'unità esistente».\n\n")
 	fmt.Fprintf(&b, "Recupero con rclone (https://rclone.org) da qualsiasi PC:\n")
 	fmt.Fprintf(&b, "  rclone config create box sftp host %s port %d user %s ask_password true\n", s.Host, s.Port, s.User)
-	fmt.Fprintf(&b, "  rclone config create vault crypt remote box:%s password CHIAVE1 password2 CHIAVE2 filename_encoding base32768 --obscure\n", cfg.Vault.Path)
+	fmt.Fprintf(&b, "  rclone config create vault crypt remote=box:%s password=CHIAVE1 password2=CHIAVE2 filename_encoding=base32768 --obscure\n", cfg.Vault.Path)
 	fmt.Fprintf(&b, "  rclone copy vault: C:\\Recupero\n")
 	return b.String()
 }

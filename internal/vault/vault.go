@@ -45,6 +45,9 @@ const (
 	minCodeLen   = 8
 )
 
+// exitDirNotFound è il codice di uscita di rclone se la cartella non esiste.
+const exitDirNotFound = 3
+
 // ErrWrongCode indica un codice errato.
 var ErrWrongCode = errors.New("codice errato")
 
@@ -61,6 +64,21 @@ func NewSecret() (*Secret, error) {
 	var s Secret
 	if _, err := rand.Read(s[:]); err != nil {
 		return nil, err
+	}
+	return &s, nil
+}
+
+// ParseSecret ricostruisce la chiave dalle due chiavi scritte nel kit di
+// recupero. Spazi e a capo, facili da aggiungere copiando, vengono ignorati.
+func ParseSecret(key1, key2 string) (*Secret, error) {
+	var s Secret
+	for i, k := range []string{key1, key2} {
+		b, err := base64.RawURLEncoding.Strict().DecodeString(strings.Join(strings.Fields(k), ""))
+		if err != nil || len(b) != secretLen/2 {
+			return nil, fmt.Errorf("la chiave %d non è scritta correttamente: ricopiala dal kit dell'unità cifrata (43 caratteri, maiuscole e minuscole contano)", i+1)
+		}
+		copy(s[i*secretLen/2:], b)
+		clear(b)
 	}
 	return &s, nil
 }
@@ -226,6 +244,36 @@ func (r *Rclone) Check(ctx context.Context, s *Secret) error {
 		return fmt.Errorf("cartella remota non raggiungibile: %v %s", err, lastLines(string(out)))
 	}
 	return nil
+}
+
+// Entries conta gli elementi nella cartella remota: tutti quelli presenti e
+// quelli il cui nome si legge con la chiave. Una cartella che non esiste è vuota.
+func (r *Rclone) Entries(ctx context.Context, s *Secret) (total, readable int, err error) {
+	env, err := r.env(s)
+	if err != nil {
+		return 0, 0, err
+	}
+	count := func(remote string) (int, error) {
+		cmd := exec.CommandContext(ctx, r.Bin, "lsf", "--max-depth", "1", remote)
+		cmd.Env = env
+		hideWindow(cmd)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) && ee.ExitCode() == exitDirNotFound {
+				return 0, nil
+			}
+			return 0, fmt.Errorf("cartella remota non raggiungibile: %v %s", err, lastLines(stderr.String()))
+		}
+		return bytes.Count(out, []byte("\n")), nil
+	}
+	if total, err = count(":sftp:" + r.Remote.Path); err != nil || total == 0 {
+		return 0, 0, err
+	}
+	readable, err = count(":crypt:")
+	return total, readable, err
 }
 
 // CopyProgress è l'avanzamento di una copia tra destinazioni.

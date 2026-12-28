@@ -690,16 +690,52 @@ func (d *decoy) vaultSettings(v config.Vault, code string) error {
 	return nil
 }
 
-func (d *decoy) kit() (string, error) {
-	sec, err := vault.NewSecret()
-	if err != nil {
-		return "", err
-	}
+func (d *decoy) secret() *vault.Secret {
+	var sec vault.Secret
 	// Ricavato dalla password finta: il kit resta uguale se lo si riapre.
 	a, b := hash("k1", d.repoPassword), hash("k2", d.repoPassword)
 	copy(sec[:32], a[:])
 	copy(sec[32:], b[:])
-	return vaultKitText(d.config(), d.hostname, sec), nil
+	return &sec
+}
+
+func (d *decoy) kit() (string, error) {
+	return vaultKitText(d.config(), d.hostname, d.secret()), nil
+}
+
+// vaultReconnect accetta solo il kit finto, sulla cartella finta.
+func (d *decoy) vaultReconnect(v config.Vault, key1, key2, code string) error {
+	if err := vault.CheckCode(code); err != nil {
+		return err
+	}
+	sec, err := vault.ParseSecret(key1, key2)
+	if err != nil {
+		return err
+	}
+	c := d.config()
+	if s := c.Dest(v.Destination); s == nil || !s.Initialized {
+		return d.unreachable(v.Destination)
+	}
+	d.pause()
+	if v.Destination != c.Vault.Destination || v.Path != c.Vault.Path {
+		return errVaultEmpty
+	}
+	if *sec != *d.secret() {
+		return errVaultKeys
+	}
+	return d.vaultEnable(v, code)
+}
+
+func (d *decoy) vaultEnable(v config.Vault, code string) error {
+	if err := d.updateConfig(func(c *config.Config) error { setVault(c, v); return nil }); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.cfg.Vault.Enabled = true
+	d.code = code
+	d.mu.Unlock()
+	d.fakeMount()
+	return nil
 }
 
 func (d *decoy) vaultCreate(v config.Vault, code string) (string, error) {
@@ -707,14 +743,12 @@ func (d *decoy) vaultCreate(v config.Vault, code string) (string, error) {
 		return "", err
 	}
 	d.pause()
-	if err := d.updateConfig(func(c *config.Config) error { setVault(c, v); return nil }); err != nil {
+	if c := d.config(); v.Destination == c.Vault.Destination && v.Path == c.Vault.Path {
+		return "", errVaultFolderUsed
+	}
+	if err := d.vaultEnable(v, code); err != nil {
 		return "", err
 	}
-	d.mu.Lock()
-	d.cfg.Vault.Enabled = true
-	d.code = code
-	d.mu.Unlock()
-	d.fakeMount()
 	return d.kit()
 }
 

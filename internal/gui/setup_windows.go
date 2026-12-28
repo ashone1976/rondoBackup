@@ -281,8 +281,15 @@ func (u *ui) vaultCreateWidgets() []Widget {
 		msg                             *walk.Label
 		createB                         *btn
 		createW                         Widget
+
+		rPath, rKey1, rKey2, rDrive, rCache, rCode, rCode2 *walk.LineEdit
+		rDest                                              *walk.ComboBox
+		rMsg                                               *walk.Label
+		reconnectB                                         *btn
+		reconnectW                                         Widget
 	)
 	fb, setMsg := feedback(&msg)
+	rFb, setRMsg := feedback(&rMsg)
 	dests := u.a.Config().Destinations
 	createW, createB = u.button("Crea e sblocca", true, func() {
 		i := dest.CurrentIndex()
@@ -299,12 +306,39 @@ func (u *ui) vaultCreateWidgets() []Widget {
 		setMsg("Creazione dell'unità…", false)
 		u.async(createB, func() (err error) { kit, err = u.a.VaultCreate(in, k); return }, func(err error) {
 			if err != nil {
-				setMsg(err.Error(), true)
+				setMsg(wrap(err.Error(), 95), true)
 				return
 			}
 			_ = code.SetText("")
 			_ = code2.SetText("")
 			u.showKit("Kit di recupero dell'unità", kit, "RondoBackup-kit-unita.txt")
+			u.reopenSection()
+		})
+	})
+	reconnectW, reconnectB = u.button("Ricollega e sblocca", true, func() {
+		i := rDest.CurrentIndex()
+		if i < 0 {
+			setRMsg("Aggiungi prima la destinazione del kit nella pagina «Destinazioni», passi 1, 2 e 3.", true)
+			return
+		}
+		if rCode.Text() != rCode2.Text() {
+			setRMsg("I due codici non coincidono.", true)
+			return
+		}
+		in := config.Vault{Destination: dests[i].ID, Path: rPath.Text(), Drive: rDrive.Text(), CacheMaxSize: rCache.Text()}
+		k1, k2, c := rKey1.Text(), rKey2.Text(), rCode.Text()
+		setRMsg("Controllo delle chiavi…", false)
+		u.async(reconnectB, func() error { return u.a.VaultReconnect(in, k1, k2, c) }, func(err error) {
+			if rMsg.IsDisposed() {
+				return
+			}
+			if err != nil {
+				setRMsg(wrap(err.Error(), 95), true)
+				return
+			}
+			for _, e := range []*walk.LineEdit{rKey1, rKey2, rCode, rCode2} {
+				_ = e.SetText("")
+			}
 			u.reopenSection()
 		})
 	})
@@ -326,6 +360,23 @@ func (u *ui) vaultCreateWidgets() []Widget {
 			buttonRow(createW),
 		),
 		fb,
+		u.card("Ricollega un'unità esistente", nil, true, 0,
+			u.note("Hai già un'unità, creata su un altro PC o prima di reinstallare questo? Prendi il foglio «Kit di recupero dell'unità cifrata», quello con due chiavi: ritrovi il disco con tutti i tuoi file. Sul server non cambia niente."),
+			formRow("Destinazione", ComboBox{AssignTo: &rDest, Model: destNames(dests), CurrentIndex: destIndex(dests, ""), MinSize: Size{Width: 220}}, HSpacer{}),
+			u.note("Deve avere lo stesso server e lo stesso utente scritti sul kit. Se manca, aggiungila nella pagina «Destinazioni»: bastano i passi 1, 2 e 3."),
+			formRow("Cartella", LineEdit{AssignTo: &rPath, CueBanner: "come scritta sul kit, per esempio rondovault/pc"}),
+			formRow("Chiave 1", LineEdit{AssignTo: &rKey1, Font: Font{Family: "Consolas", PointSize: 10}}),
+			formRow("Chiave 2", LineEdit{AssignTo: &rKey2, Font: Font{Family: "Consolas", PointSize: 10}}),
+			formRow("Lettera e cache massima",
+				LineEdit{AssignTo: &rDrive, Text: "R", MaxLength: 1, MaxSize: Size{Width: 40}},
+				LineEdit{AssignTo: &rCache, Text: "10G", MaxSize: Size{Width: 80}},
+				HSpacer{}),
+			formRow("Codice di sblocco", LineEdit{AssignTo: &rCode, PasswordMode: true, CueBanner: "almeno 8 caratteri"}),
+			formRow("Ripeti il codice", LineEdit{AssignTo: &rCode2, PasswordMode: true}),
+			u.note("Il codice vale per questo PC: puoi usare quello di prima o sceglierne uno nuovo."),
+			buttonRow(reconnectW),
+		),
+		rFb,
 	)
 }
 
@@ -608,7 +659,7 @@ func (u *ui) storageWidgets() []Widget {
 		}
 		_ = existing.SetText("")
 		run(connectB, "Collegamento…", func(id string) error { return u.a.ConnectRepo(id, p) }, func() {
-			setMsg("Repository collegato.", false)
+			setMsg(wrap("Repository collegato: i backup sono nella pagina «Ripristino». Se avevi anche l'unità cifrata, ricollegala dalla pagina «Unità cifrata» con il suo kit.", 95), false)
 		})
 	})
 	kitW, kitB = u.button("Mostra il kit di recupero", false, func() {
